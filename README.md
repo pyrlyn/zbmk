@@ -68,12 +68,17 @@ target, profile and `RUSTFLAGS`.
 
 ## Suites
 
-Two formats describe the same structure and are validated against the same schema,
-[`schema/zbmk-suite.schema.json`](schema/zbmk-suite.schema.json), generated from the Rust
-types (`zbmk schema`). Unknown keys, unknown runtime kinds, `runs = 0` and an empty benchmark
-list are schema errors reported with their JSON pointer; duplicate names, references to
-unknown runtimes and a Wasm benchmark without `module`/`export` are checked after that.
-Relative paths are resolved against the suite file's directory.
+Two formats describe the same structure, defined by the Rust types in `src/config.rs`.
+Those types also generate [`schema/zbmk-suite.schema.json`](schema/zbmk-suite.schema.json)
+for editors and agents (`zbmk schema`). Both TOML and JSON are deserialized into the same
+types (`#[serde(deny_unknown_fields)]`, closed enums, newtypes for ranges) and then
+`Suite::validate` collects every remaining problem with a JSON pointer: `runs`,
+`timeout_ms`, `sample_interval_ms` or `ops_per_run` below 1, an empty `benchmarks` list or
+empty `tools[].command`, duplicate names, references to unknown runtimes, a `cli` runtime
+without `command`, `command` on a non-`cli` runtime, and a Wasm benchmark without
+`module`/`export`. Unknown keys and unknown enum values are rejected by serde (the first
+error, with the field name; JSON errors include line and column). Relative paths are
+resolved against the suite file's directory.
 
 ### Human mode: TOML with comments
 
@@ -200,6 +205,8 @@ just bench mobile # release build + example suite
 
 A test fails when a committed schema is stale. CI (`.github/workflows/ci.yml`) runs fmt, clippy, the tests and `zbmk run suites/cli.toml` on Linux x86_64 and
 macOS arm64. Crates and tools, each with its reason: [`toolchain.md`](toolchain.md).
+What fills `target/` and what shrinks it, including the effect of dropping `jsonschema`:
+[`docs/TARGET_SIZE.md`](docs/TARGET_SIZE.md).
 
 ## Limitations (first version)
 

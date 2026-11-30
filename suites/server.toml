@@ -1,6 +1,7 @@
 # Server profile: throughput, latency percentiles and CPU on CPU-bound guests.
-# Human mode: TOML with comments. The agent-mode twin of a suite is plain JSON validated
-# against ../schema/zbmk-suite.schema.json (see mobile.json).
+# Human mode: TOML with comments. The agent-mode twin of a suite is plain JSON (see
+# mobile.json); both are checked by the Rust types. The generated schema at
+# ../schema/zbmk-suite.schema.json is for editors and agents.
 name = "server"
 description = "fib(30..40), an xorshift loop and FNV-1a over linear memory, on every installed Wasm runtime"
 profile = "server"

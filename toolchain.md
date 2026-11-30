@@ -19,7 +19,6 @@ row in the pull request that adds it.
 | --- | --- | --- | --- |
 | `anyhow` 1 | binary only | Error type of `main.rs` | https://github.com/dtolnay/anyhow |
 | `clap` 4 (`derive`) | binary only | Command-line parsing | https://github.com/clap-rs/clap |
-| `jsonschema` 0.63 (default features off) | normal | Validates JSON and TOML suites against the generated schema; no network resolver | https://github.com/Stranger6667/jsonschema |
 | `libc` 0.2 | normal | `wait4(2)`: exit status, CPU time and peak RSS of a child in one call; `kill(2)` of the process group on timeout | https://github.com/rust-lang/libc |
 | `schemars` 1 | normal | Generates the suite and report JSON Schemas from the Rust types | https://github.com/GREsau/schemars |
 | `serde` 1 (`derive`) | normal | (De)serialization of suites and reports | https://github.com/serde-rs/serde |

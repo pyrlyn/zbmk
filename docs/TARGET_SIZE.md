@@ -1,0 +1,81 @@
+# target/ size
+
+What fills zbmk's `target/` directory, and what shrinks it, measured on 2026-12-01 on an
+Apple M3 Max (macOS 27.0.1, aarch64-apple-darwin), Rust 1.100.0. The baseline is commit
+`a486e88` (pull request #1). The "without jsonschema" numbers are from this change, on top
+of that commit.
+
+## Method
+
+Every variant builds into its own fresh directory (`CARGO_TARGET_DIR=target/size/<variant>`)
+with the same three commands, then `du -sk` per subdirectory:
+
+```sh
+cargo build --locked                 # dev binary
+cargo test --locked --no-run         # test binaries
+cargo build --locked --release       # release binary
+```
+
+Times are wall-clock seconds with a warm registry cache (all crates already downloaded) and
+do not include clippy. "Dist" binaries were measured in a separate directory with the same
+flags as the `dist` profile proposed in pull request #2, applied through environment
+variables so this repository's manifest stays unchanged:
+
+`CARGO_PROFILE_RELEASE_LTO=fat`, `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1`,
+`CARGO_PROFILE_RELEASE_STRIP=true`, `CARGO_PROFILE_RELEASE_PANIC=abort`.
+
+Cargo 1.100 uses the new build-directory layout: dependency artifacts live in
+`<profile>/build/<crate>/<hash>/out/` instead of `<profile>/deps/`, so there is no `deps/`
+directory and `build/` holds nearly everything.
+
+Dependency counts below are unique crates from `cargo tree -e normal --prefix none` (the
+normal graph, including zbmk itself) and the number of `[[package]]` entries in `Cargo.lock`.
+
+## Before and after dropping `jsonschema`
+
+| | Before | After | Δ |
+| --- | --- | --- | --- |
+| Unique normal crates (`cargo tree -e normal`) | 101 | 54 | −47 |
+| `Cargo.lock` packages | 137 | 78 | −59 |
+| `target/` after dev + tests + release | 693 MiB (709 648 KiB) | 326 MiB (334 076 KiB) | **−367 MiB (−53%)** |
+| `debug/` | 414 MiB | 209 MiB | −205 MiB |
+| `release/` | 279 MiB | 117 MiB | −162 MiB |
+| Clean build time (the three commands) | 29.3 s | 15.0 s | **−14.3 s (−49%)** |
+| Dev build only | 9.8 s | 5.8 s | −4.0 s |
+| Release build only | 17.0 s | 7.1 s | −9.9 s |
+| `debug/zbmk` | 23.9 MiB | 8.5 MiB | −15.4 MiB |
+| `release/zbmk` | 7.5 MiB | 2.3 MiB | **−5.2 MiB (−69%)** |
+| Dist-equivalent `zbmk` (fat LTO, strip, abort) | 4.0 MiB (4 164 240 B) | 1.2 MiB (1 217 872 B) | **−2.8 MiB (−71%)** |
+| Dist-equivalent build time | 54.4 s | 17.3 s | −37.1 s |
+
+Suite validation no longer depends on the `jsonschema` crate. Serde with
+`deny_unknown_fields` and closed enums rejects unknown keys and bad enum values; newtypes
+(`PositiveU32`, `PositiveU64`, `NonEmpty`) and `Suite::validate` enforce ranges, non-empty
+lists and the semantic rules, and collect every such problem with a JSON pointer. The
+committed JSON Schema is still generated from the types with `schemars` (`zbmk schema`) for
+agents and editors; a test fails while it is stale.
+
+## Other ways to shrink `target/`
+
+These were measured earlier on the same machine (pull request #2) and are not applied in
+this change:
+
+1. **Do not build the release profile for day-to-day work.** Skipping
+   `cargo build --release` drops `release/` (279 MiB before this change, 117 MiB after).
+   zbmk measures child processes; its own optimization level does not change wall clock,
+   CPU time or RSS of the runtimes it runs.
+2. **A separate `dist` profile** (fat LTO, one codegen unit, `strip`, `panic = "abort"`)
+   for distributed binaries. That profile lives in pull request #2; the dist-equivalent
+   sizes in the table above use the same flags.
+3. **`CARGO_INCREMENTAL=0`** saves the incremental cache (about 50 MiB in the earlier
+   measurement) but makes every edit-compile cycle rebuild the zbmk crate from scratch.
+   Worth it in CI, not on a development machine.
+4. **`debug = 0` in the dev profile** saves a little on top of `line-tables-only`, at the
+   price of panic backtraces without line numbers.
+
+## Final state
+
+With `jsonschema` removed, a clean `cargo build`, `cargo test` and `cargo build --release`
+leaves **326 MiB** in `target/` instead of 693 MiB, finishes in **15 s** instead of 29 s,
+and produces a **2.3 MiB** release binary (1.2 MiB with the dist-equivalent flags) instead
+of 7.5 MiB (4.0 MiB).
