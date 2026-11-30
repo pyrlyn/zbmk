@@ -36,6 +36,8 @@ mode with comments, and the maintained YAML crates add a dependency for no new c
 
 ## GitHub Actions
 
-| Workflow | Why here | Source |
+| Action | Why here | Source |
 | --- | --- | --- |
-| `pyrlyn/ci/.github/workflows/ci-rust.yml@main` | fmt, clippy `-D warnings`, check, tests and a smoke run on Linux x86_64 and macOS arm64 | https://github.com/pyrlyn/ci |
+| `actions/checkout` v7.0.1 | Checks the repository out | https://github.com/actions/checkout |
+| `jdx/mise-action` v5.3.0 | Installs the Rust pinned in `mise.toml` | https://github.com/jdx/mise-action |
+| `Swatinem/rust-cache` v2.9.2 | Caches `~/.cargo` and `target/` between runs | https://github.com/Swatinem/rust-cache |

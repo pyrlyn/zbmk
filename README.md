@@ -198,8 +198,7 @@ just schema       # regenerate schema/*.json after changing the suite or report 
 just bench mobile # release build + example suite
 ```
 
-A test fails when a committed schema is stale. CI (`.github/workflows/ci.yml`, via
-`pyrlyn/ci`) runs fmt, clippy, the tests and `zbmk run suites/cli.toml` on Linux x86_64 and
+A test fails when a committed schema is stale. CI (`.github/workflows/ci.yml`) runs fmt, clippy, the tests and `zbmk run suites/cli.toml` on Linux x86_64 and
 macOS arm64. Crates and tools, each with its reason: [`toolchain.md`](toolchain.md).
 
 ## Limitations (first version)

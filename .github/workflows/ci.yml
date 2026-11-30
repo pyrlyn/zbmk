@@ -1,7 +1,7 @@
-# Rust CI through pyrlyn/ci's ci-rust.yml: fmt once, then clippy --all-targets with
-# -D warnings, check, and the tests per target, plus a smoke run of the CLI example suite.
-# Targets: Linux x86_64 and macOS arm64. Windows is not supported (zbmk uses wait4(2)).
-# Shared workflows: https://github.com/pyrlyn/ci/blob/main/docs/reusable-workflows.md
+# zbmk CI: fmt, clippy with -D warnings, the tests and a smoke run of the CLI example suite on
+# Linux x86_64 and macOS arm64. Windows is not supported (zbmk measures processes with
+# wait4(2)). Self-contained on purpose: the shared pyrlyn/ci ci-rust.yml on `main` currently
+# fails to load ("workflow file issue"), so nothing here depends on it.
 name: ci
 
 on:
@@ -9,7 +9,6 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 concurrency:
@@ -23,15 +22,33 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Rust comes from mise.toml (1.100.0), the single source of the pin.
   rust:
-    uses: pyrlyn/ci/.github/workflows/ci-rust.yml@main
-    # ci-rust cancels the whole run when a job fails, which needs `actions: write`.
-    permissions:
-      contents: read
-      actions: write
-    with:
-      matrix: '[{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu"},{"os":"xcode-27","target":"aarch64-apple-darwin"}]'
-      test-command: >-
-        cargo test $PACKAGE_ARGS --all-targets $FEATURE_ARGS $LOCKED_ARGS &&
-        cargo run $LOCKED_ARGS -- run suites/cli.toml --out target/zbmk-smoke
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - runner: macos-26
+            target: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Rust comes from mise.toml (1.100.0), the single source of the pin. Only Rust is
+      # installed; wasm-tools, wasmtime and mold stay optional.
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          install_args: rust
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - name: Check the Rust version
+        run: rustc --version | grep -F "rustc 1.100.0"
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --all-targets --locked
+      - name: Smoke run (suites/cli.toml)
+        run: cargo run --locked -- run suites/cli.toml --out target/zbmk-smoke
