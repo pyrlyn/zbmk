@@ -1,0 +1,1433 @@
+{
+  "format_version": 1,
+  "suite": {
+    "name": "mobile",
+    "description": "fib(20..30): cold start, peak memory and binary size of every installed Wasm runtime",
+    "profile": "mobile",
+    "path": "suites/mobile.toml",
+    "sha256": "03bc82ac8cdadde561ade62f51ddc96337f1c4670c5d83b1e62eb114b5d897d7"
+  },
+  "started_unix_ms": 1796081224917,
+  "finished_unix_ms": 1796081228405,
+  "zbmk": {
+    "version": "0.1.0",
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+    "target": "aarch64-apple-darwin",
+    "profile": "release",
+    "rustflags": ""
+  },
+  "host": {
+    "os": "Darwin",
+    "os_version": "macOS 27.0.1",
+    "kernel": "27.0.0",
+    "arch": "arm64",
+    "cpu_brand": "Apple M3 Max",
+    "physical_cores": 16,
+    "logical_cores": 16,
+    "total_memory_bytes": 68719476736
+  },
+  "env": {},
+  "tools": [
+    {
+      "name": "wasm-tools",
+      "command": [
+        "wasm-tools",
+        "--version"
+      ],
+      "version": "wasm-tools 1.263.0 (7a2fa422c 2026-10-30)"
+    }
+  ],
+  "runtimes": [
+    {
+      "name": "wasmtime",
+      "kind": "wasmtime",
+      "program": "wasmtime",
+      "path": "/Users/listepo/.local/share/mise/installs/wasmtime/50.0.1/wasmtime-v50.0.1-aarch64-macos/wasmtime",
+      "status": "available",
+      "note": null,
+      "version": "wasmtime 50.0.1 (c307ec81d 2026-10-29)",
+      "binary_sha256": "249ec535c752c84a1a386a31ddfc3c7611f4819363bf5d3840d7dfabd1046534",
+      "binary_size_bytes": 56827680
+    },
+    {
+      "name": "wasmer",
+      "kind": "wasmer",
+      "program": "wasmer",
+      "path": null,
+      "status": "skipped",
+      "note": "`wasmer` not found (not on PATH or not executable); skipped",
+      "version": null,
+      "binary_sha256": null,
+      "binary_size_bytes": null
+    },
+    {
+      "name": "wasm3",
+      "kind": "wasm3",
+      "program": "wasm3",
+      "path": null,
+      "status": "skipped",
+      "note": "`wasm3` not found (not on PATH or not executable); skipped",
+      "version": null,
+      "binary_sha256": null,
+      "binary_size_bytes": null
+    },
+    {
+      "name": "wasmedge",
+      "kind": "wasmedge",
+      "program": "wasmedge",
+      "path": null,
+      "status": "skipped",
+      "note": "`wasmedge` not found (not on PATH or not executable); skipped",
+      "version": null,
+      "binary_sha256": null,
+      "binary_size_bytes": null
+    },
+    {
+      "name": "kwa",
+      "kind": "kwa",
+      "program": "/Users/listepo/Grok/kwa-exec/cli/build/bin/macosArm64/releaseExecutable/kwa.kexe",
+      "path": "/Users/listepo/Grok/kwa-exec/cli/build/bin/macosArm64/releaseExecutable/kwa.kexe",
+      "status": "available",
+      "note": null,
+      "version": null,
+      "binary_sha256": "2e57ca8315c467be5a35020e5aab56f80af2a4454428edf989410e0576792f28",
+      "binary_size_bytes": 1754936
+    }
+  ],
+  "cases": [
+    {
+      "benchmark": "fib-20",
+      "runtime": "wasmtime",
+      "status": "ok",
+      "note": null,
+      "command": [
+        "/Users/listepo/.local/share/mise/installs/wasmtime/50.0.1/wasmtime-v50.0.1-aarch64-macos/wasmtime",
+        "run",
+        "--invoke",
+        "fib",
+        "/Users/listepo/GitHub/listepo/apps/zbmk/suites/../guests/fib.wasm",
+        "20"
+      ],
+      "module": "/Users/listepo/GitHub/listepo/apps/zbmk/suites/../guests/fib.wasm",
+      "module_sha256": "3a327b5b647475a163b2178b86b3174e95846b07d9357aa3596c84350248387f",
+      "settings": {
+        "warmups": 1,
+        "runs": 10,
+        "timeout_ms": 30000,
+        "sample_interval_ms": 1
+      },
+      "cold_start": {
+        "wall_ns": 6624333,
+        "user_cpu_ns": 2998000,
+        "sys_cpu_ns": 4357000,
+        "cpu_percent": 111.03004634579814,
+        "peak_rss_bytes": 10223616,
+        "rss_samples": 5,
+        "exit_code": 0,
+        "signal": null
+      },
+      "metrics": {
+        "wall_ns": {
+          "n": 10,
+          "min": 5323500.0,
+          "max": 6125292.0,
+          "mean": 5721262.5,
+          "stddev": 282223.58804530615,
+          "p50": 5780624.5,
+          "p95": 6075472.95,
+          "p99": 6115328.19
+        },
+        "user_cpu_ns": {
+          "n": 10,
+          "min": 2409000.0,
+          "max": 2787000.0,
+          "mean": 2580200.0,
+          "stddev": 124251.35814147063,
+          "p50": 2566500.0,
+          "p95": 2756850.0,
+          "p99": 2780970.0
+        },
+        "sys_cpu_ns": {
+          "n": 10,
+          "min": 3052000.0,
+          "max": 3739000.0,
+          "mean": 3380600.0,
+          "stddev": 214639.85339788755,
+          "p50": 3366500.0,
+          "p95": 3662050.0,
+          "p99": 3723610.0
+        },
+        "cpu_percent": {
+          "n": 10,
+          "min": 95.32606772052662,
+          "max": 107.85304405477699,
+          "mean": 104.26554995604184,
+          "stddev": 3.8401690357340352,
+          "p50": 105.09215115593595,
+          "p95": 107.72842456954436,
+          "p99": 107.82812015773047
+        },
+        "cores_used_mean": 1.0426554995604185,
+        "peak_rss_bytes": {
+          "n": 10,
+          "min": 10027008.0,
+          "max": 10207232.0,
+          "mean": 10118758.4,
+          "stddev": 62364.50509562488,
+          "p50": 10125312.0,
+          "p95": 10199859.2,
+          "p99": 10205757.44
+        },
+        "rss_sampled": {
+          "count": 40,
+          "min_bytes": 32768,
+          "max_bytes": 8994816,
+          "mean_bytes": 2614067.2
+        },
+        "ops_per_run": 1,
+        "throughput_per_s": 174.78659648984816
+      },
+      "runs": [
+        {
+          "wall_ns": 5815584,
+          "user_cpu_ns": 2633000,
+          "sys_cpu_ns": 3568000,
+          "cpu_percent": 106.62729658792651,
+          "peak_rss_bytes": 10141696,
+          "rss_samples": 4,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 6014583,
+          "user_cpu_ns": 2720000,
+          "sys_cpu_ns": 3739000,
+          "cpu_percent": 107.38899105723539,
+          "peak_rss_bytes": 10207232,
+          "rss_samples": 4,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 6125292,
+          "user_cpu_ns": 2787000,
+          "sys_cpu_ns": 3052000,
+          "cpu_percent": 95.32606772052662,
+          "peak_rss_bytes": 10027008,
+          "rss_samples": 4,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 5803333,
+          "user_cpu_ns": 2686000,
+          "sys_cpu_ns": 3557000,
+          "cpu_percent": 107.57611186537115,
+          "peak_rss_bytes": 10141696,
+          "rss_samples": 4,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 5986042,
+          "user_cpu_ns": 2548000,
+          "sys_cpu_ns": 3514000,
+          "cpu_percent": 101.26891859428986,
+          "peak_rss_bytes": 10190848,
+          "rss_samples": 4,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 5323500,
+          "user_cpu_ns": 2409000,
+          "sys_cpu_ns": 3162000,
+          "cpu_percent": 104.64919695688926,
+          "peak_rss_bytes": 10043392,
+          "rss_samples": 4,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 5467625,
+          "user_cpu_ns": 2488000,
+          "sys_cpu_ns": 3409000,
+          "cpu_percent": 107.85304405477699,
+          "peak_rss_bytes": 10076160,
+          "rss_samples": 4,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 5757916,
+          "user_cpu_ns": 2585000,
+          "sys_cpu_ns": 3324000,
+          "cpu_percent": 102.62393546553996,
+          "peak_rss_bytes": 10108928,
+          "rss_samples": 4,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 5561291,
+          "user_cpu_ns": 2493000,
+          "sys_cpu_ns": 3280000,
+          "cpu_percent": 103.80683190288012,
+          "peak_rss_bytes": 10174464,
+          "rss_samples": 4,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 5357459,
+          "user_cpu_ns": 2453000,
+          "sys_cpu_ns": 3201000,
+          "cpu_percent": 105.53510535498265,
+          "peak_rss_bytes": 10076160,
+          "rss_samples": 4,
+          "exit_code": 0,
+          "signal": null
+        }
+      ]
+    },
+    {
+      "benchmark": "fib-20",
+      "runtime": "wasmer",
+      "status": "skipped",
+      "note": "`wasmer` not found (not on PATH or not executable); skipped",
+      "command": [],
+      "module": "/Users/listepo/GitHub/listepo/apps/zbmk/suites/../guests/fib.wasm",
+      "module_sha256": "3a327b5b647475a163b2178b86b3174e95846b07d9357aa3596c84350248387f",
+      "settings": {
+        "warmups": 1,
+        "runs": 10,
+        "timeout_ms": 30000,
+        "sample_interval_ms": 1
+      },
+      "cold_start": null,
+      "metrics": null,
+      "runs": []
+    },
+    {
+      "benchmark": "fib-20",
+      "runtime": "wasm3",
+      "status": "skipped",
+      "note": "`wasm3` not found (not on PATH or not executable); skipped",
+      "command": [],
+      "module": "/Users/listepo/GitHub/listepo/apps/zbmk/suites/../guests/fib.wasm",
+      "module_sha256": "3a327b5b647475a163b2178b86b3174e95846b07d9357aa3596c84350248387f",
+      "settings": {
+        "warmups": 1,
+        "runs": 10,
+        "timeout_ms": 30000,
+        "sample_interval_ms": 1
+      },
+      "cold_start": null,
+      "metrics": null,
+      "runs": []
+    },
+    {
+      "benchmark": "fib-20",
+      "runtime": "wasmedge",
+      "status": "skipped",
+      "note": "`wasmedge` not found (not on PATH or not executable); skipped",
+      "command": [],
+      "module": "/Users/listepo/GitHub/listepo/apps/zbmk/suites/../guests/fib.wasm",
+      "module_sha256": "3a327b5b647475a163b2178b86b3174e95846b07d9357aa3596c84350248387f",
+      "settings": {
+        "warmups": 1,
+        "runs": 10,
+        "timeout_ms": 30000,
+        "sample_interval_ms": 1
+      },
+      "cold_start": null,
+      "metrics": null,
+      "runs": []
+    },
+    {
+      "benchmark": "fib-20",
+      "runtime": "kwa",
+      "status": "ok",
+      "note": null,
+      "command": [
+        "/Users/listepo/Grok/kwa-exec/cli/build/bin/macosArm64/releaseExecutable/kwa.kexe",
+        "run",
+        "/Users/listepo/GitHub/listepo/apps/zbmk/suites/../guests/fib.wasm",
+        "fib",
+        "20"
+      ],
+      "module": "/Users/listepo/GitHub/listepo/apps/zbmk/suites/../guests/fib.wasm",
+      "module_sha256": "3a327b5b647475a163b2178b86b3174e95846b07d9357aa3596c84350248387f",
+      "settings": {
+        "warmups": 1,
+        "runs": 10,
+        "timeout_ms": 30000,
+        "sample_interval_ms": 1
+      },
+      "cold_start": {
+        "wall_ns": 7349708,
+        "user_cpu_ns": 4049000,
+        "sys_cpu_ns": 1816000,
+        "cpu_percent": 79.7990886168539,
+        "peak_rss_bytes": 7880704,
+        "rss_samples": 5,
+        "exit_code": 0,
+        "signal": null
+      },
+      "metrics": {
+        "wall_ns": {
+          "n": 10,
+          "min": 6691542.0,
+          "max": 7157833.0,
+          "mean": 6885745.8,
+          "stddev": 150132.51967349084,
+          "p50": 6887125.0,
+          "p95": 7121120.65,
+          "p99": 7150490.53
+        },
+        "user_cpu_ns": {
+          "n": 10,
+          "min": 3730000.0,
+          "max": 4106000.0,
+          "mean": 3883600.0,
+          "stddev": 109975.95696838065,
+          "p50": 3886500.0,
+          "p95": 4050200.0,
+          "p99": 4094840.0
+        },
+        "sys_cpu_ns": {
+          "n": 10,
+          "min": 1541000.0,
+          "max": 1734000.0,
+          "mean": 1612300.0,
+          "stddev": 66514.91060907571,
+          "p50": 1592500.0,
+          "p95": 1719600.0,
+          "p99": 1731120.0
+        },
+        "cpu_percent": {
+          "n": 10,
+          "min": 78.49355408852557,
+          "max": 82.0773714891362,
+          "mean": 79.804792039636,
+          "stddev": 1.0311945569952494,
+          "p50": 79.78729307182587,
+          "p95": 81.46265065722085,
+          "p99": 81.95442732275313
+        },
+        "cores_used_mean": 0.79804792039636,
+        "peak_rss_bytes": {
+          "n": 10,
+          "min": 7880704.0,
+          "max": 7880704.0,
+          "mean": 7880704.0,
+          "stddev": 0.0,
+          "p50": 7880704.0,
+          "p95": 7880704.0,
+          "p99": 7880704.0
+        },
+        "rss_sampled": {
+          "count": 50,
+          "min_bytes": 32768,
+          "max_bytes": 7847936,
+          "mean_bytes": 3889561.6
+        },
+        "ops_per_run": 1,
+        "throughput_per_s": 145.2275510954819
+      },
+      "runs": [
+        {
+          "wall_ns": 6872042,
+          "user_cpu_ns": 3837000,
+          "sys_cpu_ns": 1602000,
+          "cpu_percent": 79.14678053481047,
+          "peak_rss_bytes": 7880704,
+          "rss_samples": 5,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 6907333,
+          "user_cpu_ns": 3931000,
+          "sys_cpu_ns": 1644000,
+          "cpu_percent": 80.711325195991,
+          "peak_rss_bytes": 7880704,
+          "rss_samples": 5,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 6747250,
+          "user_cpu_ns": 3801000,
+          "sys_cpu_ns": 1583000,
+          "cpu_percent": 79.7954722294268,
+          "peak_rss_bytes": 7880704,
+          "rss_samples": 5,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 6691542,
+          "user_cpu_ns": 3765000,
+          "sys_cpu_ns": 1541000,
+          "cpu_percent": 79.29412981342716,
+          "peak_rss_bytes": 7880704,
+          "rss_samples": 5,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 6726667,
+          "user_cpu_ns": 3730000,
+          "sys_cpu_ns": 1550000,
+          "cpu_percent": 78.49355408852557,
+          "peak_rss_bytes": 7880704,
+          "rss_samples": 5,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 6902208,
+          "user_cpu_ns": 3891000,
+          "sys_cpu_ns": 1546000,
+          "cpu_percent": 78.77189444305358,
+          "peak_rss_bytes": 7880704,
+          "rss_samples": 5,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 7157833,
+          "user_cpu_ns": 3982000,
+          "sys_cpu_ns": 1734000,
+          "cpu_percent": 79.85657111586704,
+          "peak_rss_bytes": 7880704,
+          "rss_samples": 5,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 6956708,
+          "user_cpu_ns": 3911000,
+          "sys_cpu_ns": 1639000,
+          "cpu_percent": 79.77911391422494,
+          "peak_rss_bytes": 7880704,
+          "rss_samples": 5,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 6819625,
+          "user_cpu_ns": 3882000,
+          "sys_cpu_ns": 1582000,
+          "cpu_percent": 80.12170757189729,
+          "peak_rss_bytes": 7880704,
+          "rss_samples": 5,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 7076250,
+          "user_cpu_ns": 4106000,
+          "sys_cpu_ns": 1702000,
+          "cpu_percent": 82.0773714891362,
+          "peak_rss_bytes": 7880704,
+          "rss_samples": 5,
+          "exit_code": 0,
+          "signal": null
+        }
+      ]
+    },
+    {
+      "benchmark": "fib-25",
+      "runtime": "wasmtime",
+      "status": "ok",
+      "note": null,
+      "command": [
+        "/Users/listepo/.local/share/mise/installs/wasmtime/50.0.1/wasmtime-v50.0.1-aarch64-macos/wasmtime",
+        "run",
+        "--invoke",
+        "fib",
+        "/Users/listepo/GitHub/listepo/apps/zbmk/suites/../guests/fib.wasm",
+        "25"
+      ],
+      "module": "/Users/listepo/GitHub/listepo/apps/zbmk/suites/../guests/fib.wasm",
+      "module_sha256": "3a327b5b647475a163b2178b86b3174e95846b07d9357aa3596c84350248387f",
+      "settings": {
+        "warmups": 1,
+        "runs": 10,
+        "timeout_ms": 30000,
+        "sample_interval_ms": 1
+      },
+      "cold_start": {
+        "wall_ns": 6001417,
+        "user_cpu_ns": 3068000,
+        "sys_cpu_ns": 3409000,
+        "cpu_percent": 107.92451182779,
+        "peak_rss_bytes": 10108928,
+        "rss_samples": 4,
+        "exit_code": 0,
+        "signal": null
+      },
+      "metrics": {
+        "wall_ns": {
+          "n": 10,
+          "min": 5465166.0,
+          "max": 6116750.0,
+          "mean": 5784187.4,
+          "stddev": 213345.42765050713,
+          "p50": 5727916.5,
+          "p95": 6062525.0,
+          "p99": 6105905.0
+        },
+        "user_cpu_ns": {
+          "n": 10,
+          "min": 2801000.0,
+          "max": 3000000.0,
+          "mean": 2885700.0,
+          "stddev": 71454.80311979656,
+          "p50": 2866500.0,
+          "p95": 2993250.0,
+          "p99": 2998650.0
+        },
+        "sys_cpu_ns": {
+          "n": 10,
+          "min": 2936000.0,
+          "max": 4200000.0,
+          "mean": 3419300.0,
+          "stddev": 396992.3173060154,
+          "p50": 3287000.0,
+          "p95": 4075349.9999999995,
+          "p99": 4175070.0
+        },
+        "cpu_percent": {
+          "n": 10,
+          "min": 99.84511895967306,
+          "max": 117.37826332709531,
+          "mean": 109.01833068178325,
+          "stddev": 5.922272768334025,
+          "p50": 108.9809370660379,
+          "p95": 116.84316356125485,
+          "p99": 117.27124337392722
+        },
+        "cores_used_mean": 1.0901833068178326,
+        "peak_rss_bytes": {
+          "n": 10,
+          "min": 10092544.0,
+          "max": 10174464.0,
+          "mean": 10138419.2,
+          "stddev": 28691.49813214128,
+          "p50": 10141696.0,
+          "p95": 10174464.0,
+          "p99": 10174464.0
+        },
+        "rss_sampled": {
+          "count": 41,
+          "min_bytes": 32768,
+          "max_bytes": 9748480,
+          "mean_bytes": 2991878.2439024393
+        },
+        "ops_per_run": 1,
+        "throughput_per_s": 172.88513162626785
+      },
+      "runs": [
+        {
+          "wall_ns": 5996250,
+          "user_cpu_ns": 2985000,
+          "sys_cpu_ns": 3573000,
+          "cpu_percent": 109.36835522201376,
+          "peak_rss_bytes": 10158080,
+          "rss_samples": 5,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 6116750,
+          "user_cpu_ns": 2907000,
+          "sys_cpu_ns": 4200000,
+          "cpu_percent": 116.18915273633874,
+          "peak_rss_bytes": 10174464,
+          "rss_samples": 4,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 5945208,
+          "user_cpu_ns": 3000000,
+          "sys_cpu_ns": 2936000,
+          "cpu_percent": 99.84511895967306,
+          "peak_rss_bytes": 10158080,
+          "rss_samples": 4,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 5465166,
+          "user_cpu_ns": 2868000,
+          "sys_cpu_ns": 3155000,
+          "cpu_percent": 110.20708245641578,
+          "peak_rss_bytes": 10125312,
+          "rss_samples": 4,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 5644083,
+          "user_cpu_ns": 2943000,
+          "sys_cpu_ns": 3532000,
+          "cpu_percent": 114.7219131965281,
+          "peak_rss_bytes": 10141696,
+          "rss_samples": 4,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 5983042,
+          "user_cpu_ns": 2802000,
+          "sys_cpu_ns": 3283000,
+          "cpu_percent": 101.704116400988,
+          "peak_rss_bytes": 10108928,
+          "rss_samples": 4,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 5748083,
+          "user_cpu_ns": 2824000,
+          "sys_cpu_ns": 3923000,
+          "cpu_percent": 117.37826332709531,
+          "peak_rss_bytes": 10141696,
+          "rss_samples": 4,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 5707750,
+          "user_cpu_ns": 2865000,
+          "sys_cpu_ns": 3283000,
+          "cpu_percent": 107.71319696903335,
+          "peak_rss_bytes": 10092544,
+          "rss_samples": 4,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 5569458,
+          "user_cpu_ns": 2801000,
+          "sys_cpu_ns": 3017000,
+          "cpu_percent": 104.46258863968451,
+          "peak_rss_bytes": 10108928,
+          "rss_samples": 4,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 5666084,
+          "user_cpu_ns": 2862000,
+          "sys_cpu_ns": 3291000,
+          "cpu_percent": 108.59351891006203,
+          "peak_rss_bytes": 10174464,
+          "rss_samples": 4,
+          "exit_code": 0,
+          "signal": null
+        }
+      ]
+    },
+    {
+      "benchmark": "fib-25",
+      "runtime": "wasmer",
+      "status": "skipped",
+      "note": "`wasmer` not found (not on PATH or not executable); skipped",
+      "command": [],
+      "module": "/Users/listepo/GitHub/listepo/apps/zbmk/suites/../guests/fib.wasm",
+      "module_sha256": "3a327b5b647475a163b2178b86b3174e95846b07d9357aa3596c84350248387f",
+      "settings": {
+        "warmups": 1,
+        "runs": 10,
+        "timeout_ms": 30000,
+        "sample_interval_ms": 1
+      },
+      "cold_start": null,
+      "metrics": null,
+      "runs": []
+    },
+    {
+      "benchmark": "fib-25",
+      "runtime": "wasm3",
+      "status": "skipped",
+      "note": "`wasm3` not found (not on PATH or not executable); skipped",
+      "command": [],
+      "module": "/Users/listepo/GitHub/listepo/apps/zbmk/suites/../guests/fib.wasm",
+      "module_sha256": "3a327b5b647475a163b2178b86b3174e95846b07d9357aa3596c84350248387f",
+      "settings": {
+        "warmups": 1,
+        "runs": 10,
+        "timeout_ms": 30000,
+        "sample_interval_ms": 1
+      },
+      "cold_start": null,
+      "metrics": null,
+      "runs": []
+    },
+    {
+      "benchmark": "fib-25",
+      "runtime": "wasmedge",
+      "status": "skipped",
+      "note": "`wasmedge` not found (not on PATH or not executable); skipped",
+      "command": [],
+      "module": "/Users/listepo/GitHub/listepo/apps/zbmk/suites/../guests/fib.wasm",
+      "module_sha256": "3a327b5b647475a163b2178b86b3174e95846b07d9357aa3596c84350248387f",
+      "settings": {
+        "warmups": 1,
+        "runs": 10,
+        "timeout_ms": 30000,
+        "sample_interval_ms": 1
+      },
+      "cold_start": null,
+      "metrics": null,
+      "runs": []
+    },
+    {
+      "benchmark": "fib-25",
+      "runtime": "kwa",
+      "status": "ok",
+      "note": null,
+      "command": [
+        "/Users/listepo/Grok/kwa-exec/cli/build/bin/macosArm64/releaseExecutable/kwa.kexe",
+        "run",
+        "/Users/listepo/GitHub/listepo/apps/zbmk/suites/../guests/fib.wasm",
+        "fib",
+        "25"
+      ],
+      "module": "/Users/listepo/GitHub/listepo/apps/zbmk/suites/../guests/fib.wasm",
+      "module_sha256": "3a327b5b647475a163b2178b86b3174e95846b07d9357aa3596c84350248387f",
+      "settings": {
+        "warmups": 1,
+        "runs": 10,
+        "timeout_ms": 30000,
+        "sample_interval_ms": 1
+      },
+      "cold_start": {
+        "wall_ns": 25357500,
+        "user_cpu_ns": 22208000,
+        "sys_cpu_ns": 1848000,
+        "cpu_percent": 94.86739623385586,
+        "peak_rss_bytes": 7880704,
+        "rss_samples": 19,
+        "exit_code": 0,
+        "signal": null
+      },
+      "metrics": {
+        "wall_ns": {
+          "n": 10,
+          "min": 24020708.0,
+          "max": 27706083.0,
+          "mean": 26169491.4,
+          "stddev": 985068.8922145047,
+          "p50": 26263708.0,
+          "p95": 27333051.9,
+          "p99": 27631476.78
+        },
+        "user_cpu_ns": {
+          "n": 10,
+          "min": 20990000.0,
+          "max": 23993000.0,
+          "mean": 22586900.0,
+          "stddev": 864026.9350225399,
+          "p50": 22732500.0,
+          "p95": 23700500.0,
+          "p99": 23934500.0
+        },
+        "sys_cpu_ns": {
+          "n": 10,
+          "min": 1677000.0,
+          "max": 2351000.0,
+          "mean": 1899700.0,
+          "stddev": 272759.5807462845,
+          "p50": 1763000.0,
+          "p95": 2339300.0,
+          "p99": 2348660.0
+        },
+        "cpu_percent": {
+          "n": 10,
+          "min": 92.67575423765825,
+          "max": 94.86788967387567,
+          "mean": 93.58173529481451,
+          "stddev": 0.680396749498221,
+          "p50": 93.42923631761022,
+          "p95": 94.68628618431275,
+          "p99": 94.83156897596308
+        },
+        "cores_used_mean": 0.935817352948145,
+        "peak_rss_bytes": {
+          "n": 10,
+          "min": 7880704.0,
+          "max": 7880704.0,
+          "mean": 7880704.0,
+          "stddev": 0.0,
+          "p50": 7880704.0,
+          "p95": 7880704.0,
+          "p99": 7880704.0
+        },
+        "rss_sampled": {
+          "count": 200,
+          "min_bytes": 32768,
+          "max_bytes": 7880704,
+          "mean_bytes": 6761185.28
+        },
+        "ops_per_run": 1,
+        "throughput_per_s": 38.21243541630312
+      },
+      "runs": [
+        {
+          "wall_ns": 24020708,
+          "user_cpu_ns": 20990000,
+          "sys_cpu_ns": 1701000,
+          "cpu_percent": 94.46432636373584,
+          "peak_rss_bytes": 7880704,
+          "rss_samples": 18,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 26546416,
+          "user_cpu_ns": 23175000,
+          "sys_cpu_ns": 1743000,
+          "cpu_percent": 93.86577834085023,
+          "peak_rss_bytes": 7880704,
+          "rss_samples": 20,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 25442750,
+          "user_cpu_ns": 21786000,
+          "sys_cpu_ns": 2351000,
+          "cpu_percent": 94.86788967387567,
+          "peak_rss_bytes": 7880704,
+          "rss_samples": 19,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 25758625,
+          "user_cpu_ns": 22195000,
+          "sys_cpu_ns": 1677000,
+          "cpu_percent": 92.67575423765825,
+          "peak_rss_bytes": 7880704,
+          "rss_samples": 20,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 26242833,
+          "user_cpu_ns": 22732000,
+          "sys_cpu_ns": 1755000,
+          "cpu_percent": 93.30928562476467,
+          "peak_rss_bytes": 7880704,
+          "rss_samples": 20,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 27706083,
+          "user_cpu_ns": 23993000,
+          "sys_cpu_ns": 1791000,
+          "cpu_percent": 93.06259567619139,
+          "peak_rss_bytes": 7880704,
+          "rss_samples": 21,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 26031875,
+          "user_cpu_ns": 22011000,
+          "sys_cpu_ns": 2325000,
+          "cpu_percent": 93.48539050683057,
+          "peak_rss_bytes": 7880704,
+          "rss_samples": 20,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 26284583,
+          "user_cpu_ns": 22733000,
+          "sys_cpu_ns": 1698000,
+          "cpu_percent": 92.94802204014422,
+          "peak_rss_bytes": 7880704,
+          "rss_samples": 20,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 26783916,
+          "user_cpu_ns": 23343000,
+          "sys_cpu_ns": 1771000,
+          "cpu_percent": 93.76522835570422,
+          "peak_rss_bytes": 7880704,
+          "rss_samples": 21,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 26877125,
+          "user_cpu_ns": 22911000,
+          "sys_cpu_ns": 2185000,
+          "cpu_percent": 93.37308212838985,
+          "peak_rss_bytes": 7880704,
+          "rss_samples": 21,
+          "exit_code": 0,
+          "signal": null
+        }
+      ]
+    },
+    {
+      "benchmark": "fib-30",
+      "runtime": "wasmtime",
+      "status": "ok",
+      "note": null,
+      "command": [
+        "/Users/listepo/.local/share/mise/installs/wasmtime/50.0.1/wasmtime-v50.0.1-aarch64-macos/wasmtime",
+        "run",
+        "--invoke",
+        "fib",
+        "/Users/listepo/GitHub/listepo/apps/zbmk/suites/../guests/fib.wasm",
+        "30"
+      ],
+      "module": "/Users/listepo/GitHub/listepo/apps/zbmk/suites/../guests/fib.wasm",
+      "module_sha256": "3a327b5b647475a163b2178b86b3174e95846b07d9357aa3596c84350248387f",
+      "settings": {
+        "warmups": 1,
+        "runs": 10,
+        "timeout_ms": 30000,
+        "sample_interval_ms": 1
+      },
+      "cold_start": {
+        "wall_ns": 10084875,
+        "user_cpu_ns": 6587000,
+        "sys_cpu_ns": 3924000,
+        "cpu_percent": 104.22538702760322,
+        "peak_rss_bytes": 10125312,
+        "rss_samples": 7,
+        "exit_code": 0,
+        "signal": null
+      },
+      "metrics": {
+        "wall_ns": {
+          "n": 10,
+          "min": 9160167.0,
+          "max": 10295333.0,
+          "mean": 9840770.9,
+          "stddev": 376638.8331912358,
+          "p50": 9983500.0,
+          "p95": 10219339.7,
+          "p99": 10280134.34
+        },
+        "user_cpu_ns": {
+          "n": 10,
+          "min": 5951000.0,
+          "max": 6846000.0,
+          "mean": 6393300.0,
+          "stddev": 290506.09096693463,
+          "p50": 6456000.0,
+          "p95": 6750150.0,
+          "p99": 6826830.0
+        },
+        "sys_cpu_ns": {
+          "n": 10,
+          "min": 3031000.0,
+          "max": 4010000.0,
+          "mean": 3377700.0,
+          "stddev": 306155.7519375464,
+          "p50": 3278000.0,
+          "p95": 3881749.9999999995,
+          "p99": 3984350.0
+        },
+        "cpu_percent": {
+          "n": 10,
+          "min": 94.84124577592277,
+          "max": 102.92042034968661,
+          "mean": 99.27370821743372,
+          "stddev": 2.5926336661757454,
+          "p50": 99.44410957718048,
+          "p95": 102.4066197618462,
+          "p99": 102.81766023211853
+        },
+        "cores_used_mean": 0.9927370821743372,
+        "peak_rss_bytes": {
+          "n": 10,
+          "min": 9961472.0,
+          "max": 10158080.0,
+          "mean": 10071244.8,
+          "stddev": 51839.53294714159,
+          "p50": 10067968.0,
+          "p95": 10143334.4,
+          "p99": 10155130.88
+        },
+        "rss_sampled": {
+          "count": 71,
+          "min_bytes": 32768,
+          "max_bytes": 10043392,
+          "mean_bytes": 5459794.929577465
+        },
+        "ops_per_run": 1,
+        "throughput_per_s": 101.61805514647232
+      },
+      "runs": [
+        {
+          "wall_ns": 10040417,
+          "user_cpu_ns": 6633000,
+          "sys_cpu_ns": 3586000,
+          "cpu_percent": 101.77864126559683,
+          "peak_rss_bytes": 10125312,
+          "rss_samples": 7,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 10126459,
+          "user_cpu_ns": 6367000,
+          "sys_cpu_ns": 3725000,
+          "cpu_percent": 99.65971323243397,
+          "peak_rss_bytes": 10076160,
+          "rss_samples": 7,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 9776541,
+          "user_cpu_ns": 6266000,
+          "sys_cpu_ns": 3366000,
+          "cpu_percent": 98.5215527659527,
+          "peak_rss_bytes": 10059776,
+          "rss_samples": 7,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 9258042,
+          "user_cpu_ns": 6056000,
+          "sys_cpu_ns": 3031000,
+          "cpu_percent": 98.15250352072285,
+          "peak_rss_bytes": 10158080,
+          "rss_samples": 7,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 10094125,
+          "user_cpu_ns": 6545000,
+          "sys_cpu_ns": 3109000,
+          "cpu_percent": 95.6397904721806,
+          "peak_rss_bytes": 9961472,
+          "rss_samples": 7,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 10295333,
+          "user_cpu_ns": 6586000,
+          "sys_cpu_ns": 4010000,
+          "cpu_percent": 102.92042034968661,
+          "peak_rss_bytes": 10076160,
+          "rss_samples": 8,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 10050709,
+          "user_cpu_ns": 6846000,
+          "sys_cpu_ns": 3277000,
+          "cpu_percent": 100.71926269082113,
+          "peak_rss_bytes": 10043392,
+          "rss_samples": 7,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 9679333,
+          "user_cpu_ns": 5951000,
+          "sys_cpu_ns": 3229000,
+          "cpu_percent": 94.84124577592277,
+          "peak_rss_bytes": 10059776,
+          "rss_samples": 7,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 9926583,
+          "user_cpu_ns": 6571000,
+          "sys_cpu_ns": 3279000,
+          "cpu_percent": 99.22850592192701,
+          "peak_rss_bytes": 10092544,
+          "rss_samples": 7,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 9160167,
+          "user_cpu_ns": 6112000,
+          "sys_cpu_ns": 3165000,
+          "cpu_percent": 101.27544617909258,
+          "peak_rss_bytes": 10059776,
+          "rss_samples": 7,
+          "exit_code": 0,
+          "signal": null
+        }
+      ]
+    },
+    {
+      "benchmark": "fib-30",
+      "runtime": "wasmer",
+      "status": "skipped",
+      "note": "`wasmer` not found (not on PATH or not executable); skipped",
+      "command": [],
+      "module": "/Users/listepo/GitHub/listepo/apps/zbmk/suites/../guests/fib.wasm",
+      "module_sha256": "3a327b5b647475a163b2178b86b3174e95846b07d9357aa3596c84350248387f",
+      "settings": {
+        "warmups": 1,
+        "runs": 10,
+        "timeout_ms": 30000,
+        "sample_interval_ms": 1
+      },
+      "cold_start": null,
+      "metrics": null,
+      "runs": []
+    },
+    {
+      "benchmark": "fib-30",
+      "runtime": "wasm3",
+      "status": "skipped",
+      "note": "`wasm3` not found (not on PATH or not executable); skipped",
+      "command": [],
+      "module": "/Users/listepo/GitHub/listepo/apps/zbmk/suites/../guests/fib.wasm",
+      "module_sha256": "3a327b5b647475a163b2178b86b3174e95846b07d9357aa3596c84350248387f",
+      "settings": {
+        "warmups": 1,
+        "runs": 10,
+        "timeout_ms": 30000,
+        "sample_interval_ms": 1
+      },
+      "cold_start": null,
+      "metrics": null,
+      "runs": []
+    },
+    {
+      "benchmark": "fib-30",
+      "runtime": "wasmedge",
+      "status": "skipped",
+      "note": "`wasmedge` not found (not on PATH or not executable); skipped",
+      "command": [],
+      "module": "/Users/listepo/GitHub/listepo/apps/zbmk/suites/../guests/fib.wasm",
+      "module_sha256": "3a327b5b647475a163b2178b86b3174e95846b07d9357aa3596c84350248387f",
+      "settings": {
+        "warmups": 1,
+        "runs": 10,
+        "timeout_ms": 30000,
+        "sample_interval_ms": 1
+      },
+      "cold_start": null,
+      "metrics": null,
+      "runs": []
+    },
+    {
+      "benchmark": "fib-30",
+      "runtime": "kwa",
+      "status": "ok",
+      "note": null,
+      "command": [
+        "/Users/listepo/Grok/kwa-exec/cli/build/bin/macosArm64/releaseExecutable/kwa.kexe",
+        "run",
+        "/Users/listepo/GitHub/listepo/apps/zbmk/suites/../guests/fib.wasm",
+        "fib",
+        "30"
+      ],
+      "module": "/Users/listepo/GitHub/listepo/apps/zbmk/suites/../guests/fib.wasm",
+      "module_sha256": "3a327b5b647475a163b2178b86b3174e95846b07d9357aa3596c84350248387f",
+      "settings": {
+        "warmups": 1,
+        "runs": 10,
+        "timeout_ms": 30000,
+        "sample_interval_ms": 1
+      },
+      "cold_start": {
+        "wall_ns": 229037084,
+        "user_cpu_ns": 223941000,
+        "sys_cpu_ns": 3126000,
+        "cpu_percent": 99.13984060327977,
+        "peak_rss_bytes": 7880704,
+        "rss_samples": 176,
+        "exit_code": 0,
+        "signal": null
+      },
+      "metrics": {
+        "wall_ns": {
+          "n": 10,
+          "min": 215696875.0,
+          "max": 228859000.0,
+          "mean": 219126241.7,
+          "stddev": 5116075.958712151,
+          "p50": 216731708.0,
+          "p95": 228696906.4,
+          "p99": 228826581.28
+        },
+        "user_cpu_ns": {
+          "n": 10,
+          "min": 210724000.0,
+          "max": 224591000.0,
+          "mean": 214362700.0,
+          "stddev": 5321440.2822711235,
+          "p50": 212029500.0,
+          "p95": 224291300.0,
+          "p99": 224531060.0
+        },
+        "sys_cpu_ns": {
+          "n": 10,
+          "min": 2459000.0,
+          "max": 3292000.0,
+          "mean": 2886000.0,
+          "stddev": 297356.1276763381,
+          "p50": 2873500.0,
+          "p95": 3282550.0,
+          "p99": 3290110.0
+        },
+        "cpu_percent": {
+          "n": 10,
+          "min": 98.95164809101583,
+          "max": 99.34900167852102,
+          "mean": 99.14207567980894,
+          "stddev": 0.1532326122856488,
+          "p50": 99.17621450457956,
+          "p95": 99.34626006852062,
+          "p99": 99.34845335652093
+        },
+        "cores_used_mean": 0.9914207567980894,
+        "peak_rss_bytes": {
+          "n": 10,
+          "min": 7864320.0,
+          "max": 7880704.0,
+          "mean": 7879065.6,
+          "stddev": 5181.075718419873,
+          "p50": 7880704.0,
+          "p95": 7880704.0,
+          "p99": 7880704.0
+        },
+        "rss_sampled": {
+          "count": 1706,
+          "min_bytes": 32768,
+          "max_bytes": 7847936,
+          "mean_bytes": 7717593.885111372
+        },
+        "ops_per_run": 1,
+        "throughput_per_s": 4.5635793880363895
+      },
+      "runs": [
+        {
+          "wall_ns": 215696875,
+          "user_cpu_ns": 210912000,
+          "sys_cpu_ns": 2711000,
+          "cpu_percent": 99.03852339075381,
+          "peak_rss_bytes": 7880704,
+          "rss_samples": 168,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 228859000,
+          "user_cpu_ns": 224591000,
+          "sys_cpu_ns": 2459000,
+          "cpu_percent": 99.2095569761294,
+          "peak_rss_bytes": 7880704,
+          "rss_samples": 178,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 216421083,
+          "user_cpu_ns": 212463000,
+          "sys_cpu_ns": 2536000,
+          "cpu_percent": 99.34290921185345,
+          "peak_rss_bytes": 7880704,
+          "rss_samples": 169,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 218109084,
+          "user_cpu_ns": 213459000,
+          "sys_cpu_ns": 2977000,
+          "cpu_percent": 99.23291411374686,
+          "peak_rss_bytes": 7880704,
+          "rss_samples": 169,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 215866250,
+          "user_cpu_ns": 210724000,
+          "sys_cpu_ns": 3292000,
+          "cpu_percent": 99.14287203302972,
+          "peak_rss_bytes": 7880704,
+          "rss_samples": 168,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 215995875,
+          "user_cpu_ns": 210832000,
+          "sys_cpu_ns": 2953000,
+          "cpu_percent": 98.97642721186226,
+          "peak_rss_bytes": 7880704,
+          "rss_samples": 169,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 217042333,
+          "user_cpu_ns": 211596000,
+          "sys_cpu_ns": 3180000,
+          "cpu_percent": 98.95581061598706,
+          "peak_rss_bytes": 7880704,
+          "rss_samples": 168,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 228498792,
+          "user_cpu_ns": 223925000,
+          "sys_cpu_ns": 2794000,
+          "cpu_percent": 99.22109347519002,
+          "peak_rss_bytes": 7880704,
+          "rss_samples": 177,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 218401792,
+          "user_cpu_ns": 213709000,
+          "sys_cpu_ns": 3271000,
+          "cpu_percent": 99.34900167852102,
+          "peak_rss_bytes": 7880704,
+          "rss_samples": 171,
+          "exit_code": 0,
+          "signal": null
+        },
+        {
+          "wall_ns": 216371333,
+          "user_cpu_ns": 211416000,
+          "sys_cpu_ns": 2687000,
+          "cpu_percent": 98.95164809101583,
+          "peak_rss_bytes": 7864320,
+          "rss_samples": 169,
+          "exit_code": 0,
+          "signal": null
+        }
+      ]
+    }
+  ],
+  "totals": {
+    "ok": 6,
+    "failed": 0,
+    "skipped": 9
+  }
+}

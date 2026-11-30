@@ -1,0 +1,338 @@
+//! Turns a benchmark into a command line for one runtime. The [`Runtime`] trait is the
+//! extension point; [`WasmRuntime`] covers the five built-in Wasm CLIs and [`CliRuntime`] runs
+//! any program from a template. Also finds executables on `PATH`.
+
+use std::path::{Path, PathBuf};
+
+use crate::config::{RuntimeConfig, RuntimeKind};
+
+/// The flag most CLIs print their version with.
+pub const DEFAULT_VERSION_FLAG: &str = "--version";
+/// `cli` template item replaced by the benchmark's arguments.
+pub const ARGS_PLACEHOLDER: &str = "{args}";
+/// `cli` template text replaced by the module path.
+pub const MODULE_PLACEHOLDER: &str = "{module}";
+/// `cli` template text replaced by the export name.
+pub const EXPORT_PLACEHOLDER: &str = "{export}";
+
+/// What one benchmark asks a runtime to do.
+#[derive(Debug, Clone, Copy)]
+pub struct Invocation<'a> {
+    pub module: Option<&'a Path>,
+    pub export: Option<&'a str>,
+    pub args: &'a [String],
+}
+
+/// A runtime adapter.
+pub trait Runtime {
+    /// Name from the suite.
+    fn name(&self) -> &str;
+    /// The adapter kind.
+    fn kind(&self) -> RuntimeKind;
+    /// Executable as written in the suite (a name or a path).
+    fn program(&self) -> &str;
+    /// Arguments that print the version; empty when the runtime has no version flag.
+    fn version_args(&self) -> Vec<String>;
+    /// Arguments (without the program) that run `invocation`, or why it cannot run here.
+    fn command_line(&self, invocation: &Invocation<'_>) -> Result<Vec<String>, String>;
+}
+
+/// One of the built-in Wasm runtimes.
+#[derive(Debug, Clone)]
+pub struct WasmRuntime {
+    name: String,
+    kind: RuntimeKind,
+    program: String,
+    extra_args: Vec<String>,
+    version_args: Option<Vec<String>>,
+}
+
+impl Runtime for WasmRuntime {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn kind(&self) -> RuntimeKind {
+        self.kind
+    }
+
+    fn program(&self) -> &str {
+        &self.program
+    }
+
+    fn version_args(&self) -> Vec<String> {
+        match (&self.version_args, self.kind) {
+            (Some(args), _) => args.clone(),
+            // `kwa` has no version flag; its binary hash identifies the build.
+            (None, RuntimeKind::Kwa) => Vec::new(),
+            (None, _) => vec![DEFAULT_VERSION_FLAG.to_owned()],
+        }
+    }
+
+    fn command_line(&self, invocation: &Invocation<'_>) -> Result<Vec<String>, String> {
+        let module = invocation
+            .module
+            .ok_or("the benchmark has no `module`")?
+            .display()
+            .to_string();
+        let export = invocation
+            .export
+            .ok_or("the benchmark has no `export`")?
+            .to_owned();
+        let extra = self.extra_args.iter().cloned();
+        let args = invocation.args.iter().cloned();
+        let line: Vec<String> = match self.kind {
+            RuntimeKind::Wasmtime | RuntimeKind::Wasmer => ["run".to_owned()]
+                .into_iter()
+                .chain(extra)
+                .chain(["--invoke".to_owned(), export, module])
+                .chain(args)
+                .collect(),
+            RuntimeKind::Wasm3 => extra
+                .chain(["--func".to_owned(), export, module])
+                .chain(args)
+                .collect(),
+            RuntimeKind::Wasmedge => ["--reactor".to_owned()]
+                .into_iter()
+                .chain(extra)
+                .chain([module, export])
+                .chain(args)
+                .collect(),
+            RuntimeKind::Kwa => ["run".to_owned()]
+                .into_iter()
+                .chain(extra)
+                .chain([module, export])
+                .chain(args)
+                .collect(),
+            RuntimeKind::Cli => return Err("a `cli` runtime is not a Wasm runtime".to_owned()),
+        };
+        Ok(line)
+    }
+}
+
+/// Any program, driven by a command template.
+#[derive(Debug, Clone)]
+pub struct CliRuntime {
+    name: String,
+    program: String,
+    template: Vec<String>,
+    version_args: Option<Vec<String>>,
+}
+
+impl Runtime for CliRuntime {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn kind(&self) -> RuntimeKind {
+        RuntimeKind::Cli
+    }
+
+    fn program(&self) -> &str {
+        &self.program
+    }
+
+    fn version_args(&self) -> Vec<String> {
+        self.version_args
+            .clone()
+            .unwrap_or_else(|| vec![DEFAULT_VERSION_FLAG.to_owned()])
+    }
+
+    fn command_line(&self, invocation: &Invocation<'_>) -> Result<Vec<String>, String> {
+        let module = invocation
+            .module
+            .map(|path| path.display().to_string())
+            .unwrap_or_default();
+        let export = invocation.export.unwrap_or_default();
+        let mut line = Vec::new();
+        for item in &self.template {
+            if item == ARGS_PLACEHOLDER {
+                line.extend(invocation.args.iter().cloned());
+            } else {
+                line.push(
+                    item.replace(MODULE_PLACEHOLDER, &module)
+                        .replace(EXPORT_PLACEHOLDER, export),
+                );
+            }
+        }
+        Ok(line)
+    }
+}
+
+/// Builds the adapter for a configured runtime. A `binary` that looks like a path is resolved
+/// against `base_dir`.
+pub fn build(config: &RuntimeConfig, base_dir: &Path) -> Box<dyn Runtime> {
+    let resolve = |program: &str| {
+        if program.contains(std::path::MAIN_SEPARATOR) && Path::new(program).is_relative() {
+            base_dir.join(program).display().to_string()
+        } else {
+            program.to_owned()
+        }
+    };
+    match config.kind {
+        RuntimeKind::Cli => {
+            let mut parts = config.command.iter();
+            let first = parts.next().cloned().unwrap_or_default();
+            let program = resolve(config.binary.as_deref().unwrap_or(&first));
+            Box::new(CliRuntime {
+                name: config.name.clone(),
+                program,
+                template: config.args.iter().chain(parts).cloned().collect(),
+                version_args: config.version_args.clone(),
+            })
+        }
+        kind => Box::new(WasmRuntime {
+            name: config.name.clone(),
+            kind,
+            program: resolve(
+                config
+                    .binary
+                    .as_deref()
+                    .or(kind.default_binary())
+                    .unwrap_or_default(),
+            ),
+            extra_args: config.args.clone(),
+            version_args: config.version_args.clone(),
+        }),
+    }
+}
+
+/// Finds `program`: a path is checked as is, a bare name is searched on `PATH`.
+pub fn find_executable(program: &str) -> Option<PathBuf> {
+    if program.is_empty() {
+        return None;
+    }
+    let candidate = Path::new(program);
+    if program.contains(std::path::MAIN_SEPARATOR) {
+        return is_executable(candidate).then(|| candidate.to_path_buf());
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(program))
+        .find(|full| is_executable(full))
+}
+
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    /// Any of the user, group or other execute bits.
+    const EXECUTE_BITS: u32 = 0o111;
+    std::fs::metadata(path)
+        .map(|meta| meta.is_file() && meta.permissions().mode() & EXECUTE_BITS != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::builtin_runtimes;
+
+    fn invocation<'a>(module: &'a Path, args: &'a [String]) -> Invocation<'a> {
+        Invocation {
+            module: Some(module),
+            export: Some("fib"),
+            args,
+        }
+    }
+
+    fn line_for(kind: RuntimeKind) -> Vec<String> {
+        let config = builtin_runtimes()
+            .into_iter()
+            .find(|runtime| runtime.kind == kind)
+            .unwrap();
+        let args = ["20".to_owned()];
+        build(&config, Path::new("."))
+            .command_line(&invocation(Path::new("fib.wasm"), &args))
+            .unwrap()
+    }
+
+    #[test]
+    fn each_wasm_runtime_gets_its_own_cli_shape() {
+        assert_eq!(
+            line_for(RuntimeKind::Wasmtime),
+            ["run", "--invoke", "fib", "fib.wasm", "20"]
+        );
+        assert_eq!(
+            line_for(RuntimeKind::Wasmer),
+            ["run", "--invoke", "fib", "fib.wasm", "20"]
+        );
+        assert_eq!(
+            line_for(RuntimeKind::Wasm3),
+            ["--func", "fib", "fib.wasm", "20"]
+        );
+        assert_eq!(
+            line_for(RuntimeKind::Wasmedge),
+            ["--reactor", "fib.wasm", "fib", "20"]
+        );
+        assert_eq!(line_for(RuntimeKind::Kwa), ["run", "fib.wasm", "fib", "20"]);
+    }
+
+    #[test]
+    fn kwa_has_no_version_probe_and_others_use_the_version_flag() {
+        let runtimes = builtin_runtimes();
+        for config in &runtimes {
+            let adapter = build(config, Path::new("."));
+            if config.kind == RuntimeKind::Kwa {
+                assert!(adapter.version_args().is_empty());
+            } else {
+                assert_eq!(adapter.version_args(), [DEFAULT_VERSION_FLAG]);
+            }
+        }
+    }
+
+    #[test]
+    fn wasm_runtime_without_export_cannot_run() {
+        let config = &builtin_runtimes()[0];
+        let adapter = build(config, Path::new("."));
+        let err = adapter
+            .command_line(&Invocation {
+                module: Some(Path::new("m.wasm")),
+                export: None,
+                args: &[],
+            })
+            .unwrap_err();
+        assert!(err.contains("export"));
+    }
+
+    #[test]
+    fn cli_template_expands_placeholders_and_splices_args() {
+        let config = RuntimeConfig {
+            name: "echo".into(),
+            kind: RuntimeKind::Cli,
+            binary: None,
+            args: Vec::new(),
+            command: vec![
+                "echo".into(),
+                "--module={module}".into(),
+                "{export}".into(),
+                ARGS_PLACEHOLDER.into(),
+            ],
+            version_args: None,
+            size_path: None,
+        };
+        let adapter = build(&config, Path::new("."));
+        assert_eq!(adapter.program(), "echo");
+        let args = ["a".to_owned(), "b".to_owned()];
+        let line = adapter
+            .command_line(&invocation(Path::new("x.wasm"), &args))
+            .unwrap();
+        assert_eq!(line, ["--module=x.wasm", "fib", "a", "b"]);
+    }
+
+    #[test]
+    fn relative_binary_path_is_resolved_against_the_suite_directory() {
+        let config = RuntimeConfig {
+            binary: Some("bin/kwa".into()),
+            ..builtin_runtimes()[RuntimeKind::WASM.len() - 1].clone()
+        };
+        let adapter = build(&config, Path::new("/suites"));
+        assert_eq!(adapter.program(), "/suites/bin/kwa");
+    }
+
+    #[test]
+    fn find_executable_locates_sh_on_path_and_rejects_missing_names() {
+        assert!(find_executable("sh").is_some());
+        assert!(find_executable("zbmk-definitely-missing-binary").is_none());
+        assert!(find_executable("/nonexistent/sh").is_none());
+        assert!(find_executable("").is_none());
+    }
+}

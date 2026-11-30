@@ -1,2 +1,219 @@
 # zbmk
-Benchmark framework for Wasm runtimes and any CLI
+
+A benchmark framework for WebAssembly runtimes and any command-line program, written in Rust.
+It runs the same programs on several runtimes (wasmtime, Wasmer, wasm3, WasmEdge,
+[kwa](https://github.com/pyrlyn/kwa), or any CLI), checks that every run printed the right
+answer, measures time, CPU and memory, records exactly what produced the numbers, and writes
+an HTML report for people and a JSON report for agents.
+
+## Quick start
+
+```sh
+mise install            # Rust 1.100.0 (+ wasm-tools, wasmtime; both optional)
+cargo build --release
+target/release/zbmk run suites/cli.toml                 # needs only /bin/sh
+target/release/zbmk run suites/mobile.toml              # every Wasm runtime found on PATH
+target/release/zbmk run suites/server.toml --bin kwa=../kwa/cli/build/bin/macosArm64/releaseExecutable/kwa.kexe
+```
+
+Reports go to `zbmk-out/<suite>-<unix-ms>.{json,html}`. The exit code is 0 when no case
+failed, 1 when a case failed verification or timed out (skipped runtimes do not fail), and 1
+with an error message for a bad suite or option.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `zbmk run <suite> [-o DIR] [--format json,html] [--runtime NAME]... [--bench NAME]... [--bin NAME=PATH]... [--runs N] [--warmups N] [--quiet]` | Runs a suite. `--quiet` prints only the report paths (for agents). |
+| `zbmk validate <suite>` | Parses and validates a suite without running it. |
+| `zbmk schema [--report] [--write FILE]` | Prints or writes the suite (or report) JSON Schema. |
+
+## What is measured
+
+Every benchmark runs on every runtime as one **cold-start run**, then `warmups` unmeasured
+runs, then `runs` measured runs. Each run is a fresh process.
+
+| Metric | How |
+| --- | --- |
+| Wall clock | `Instant` (monotonic, ns resolution) from just before `spawn` to the moment `wait4(2)` returns. The waiting thread blocks in `wait4`, so the time is not rounded to a polling interval. |
+| CPU | User and system time from `wait4`'s `rusage`. `cpu_percent` = (user + sys) / wall × 100; `cores_used` is the same as a fraction (above 1 for multi-threaded runtimes). |
+| Peak RSS (OS) | `ru_maxrss` from `wait4` (bytes on macOS, KiB × 1024 on Linux). Reliable even for runs too short to sample. |
+| Sampled RSS | A sampler thread reads the child's RSS (`sysinfo`) every `sample_interval_ms`; the report has min / max / mean over all samples of the measured runs. |
+| Cold start | Wall time of the first run: process start to result, nothing warm. |
+| Statistics | Per metric over the measured runs: n, min, max, mean, sample stddev, p50, p95, p99 (linear interpolation between ranks). |
+| Throughput | `ops_per_run` / mean wall seconds (runs per second when `ops_per_run` is unset). |
+| Binary size | Size of the runtime executable after resolving symlinks, or of `size_path`. A script (a version-manager shim) is flagged in the report. |
+
+**Verification.** Every run, cold start and warm-ups included, is checked against `expect`:
+the exit code (default 0), and `stdout` / `stderr` when given, compared as `exact`,
+`trimmed` (default), `contains` or `last_token`. `last_token` compares the last
+whitespace-separated word, because runtimes decorate a function result differently
+(`wasm3` prints `Result: 832040`, wasmtime prints `832040`). A mismatch, a non-zero exit,
+a signal or a timeout fails the case; its numbers are not reported as a result.
+
+**Provenance.** Each report records: the suite file path and SHA-256; SHA-256 of every guest
+module; each runtime's resolved path, version (`--version`, configurable), binary SHA-256 and
+size; the versions of the suite's `tools` (for example the compiler that built the guests);
+the values of the suite's `record_env` variables (for example `RUSTFLAGS`); the host OS,
+kernel, architecture, CPU, core counts and RAM; and zbmk's own version, rustc version,
+target, profile and `RUSTFLAGS`.
+
+## Profiles
+
+`profile` tunes what the HTML report puts first; the JSON report always has every metric.
+
+- `server`: mean, p50, p95, p99, stddev, throughput, CPU %, cores, peak RSS, cold start.
+- `mobile`: cold start, peak RSS (p50 and max), sampled RSS, mean, p95, CPU %, and the
+  runtimes table's binary sizes.
+
+## Suites
+
+Two formats describe the same structure and are validated against the same schema,
+[`schema/zbmk-suite.schema.json`](schema/zbmk-suite.schema.json), generated from the Rust
+types (`zbmk schema`). Unknown keys, unknown runtime kinds, `runs = 0` and an empty benchmark
+list are schema errors reported with their JSON pointer; duplicate names, references to
+unknown runtimes and a Wasm benchmark without `module`/`export` are checked after that.
+Relative paths are resolved against the suite file's directory.
+
+### Human mode: TOML with comments
+
+```toml
+name = "fib"
+profile = "mobile"              # server | mobile
+
+[defaults]
+warmups = 1                     # unmeasured runs after the cold-start run
+runs = 10                       # measured runs
+timeout_ms = 30000              # a slower run is killed and the case fails
+sample_interval_ms = 1          # RSS sampling interval
+
+# Optional. Without [[runtimes]] the five built-in Wasm runtimes are looked up on PATH.
+[[runtimes]]
+name = "wasmtime"
+kind = "wasmtime"               # wasmtime | wasmer | wasm3 | wasmedge | kwa | cli
+
+[[runtimes]]
+name = "wasmtime-pulley"
+kind = "wasmtime"
+args = ["-W", "pulley=y"]       # extra flags after the subcommand, before the module
+
+[[runtimes]]
+name = "kwa"
+kind = "kwa"
+binary = "../kwa/cli/build/bin/macosArm64/releaseExecutable/kwa.kexe"
+
+[[tools]]                        # versions recorded in the report
+name = "wasm-tools"
+command = ["wasm-tools", "--version"]
+
+record_env = ["RUSTFLAGS"]      # environment recorded in the report
+
+[[benchmarks]]
+name = "fib-25"
+module = "../guests/fib.wasm"
+export = "fib"
+args = ["25"]
+runtimes = ["wasmtime", "kwa"]  # optional: only these
+runs = 20                       # optional per-benchmark overrides: warmups, runs, timeout_ms
+expect = { stdout = "75025", mode = "last_token" }
+```
+
+(`record_env` and `tools` are top-level keys; in TOML put them before the first table.)
+
+### Agent mode: strict JSON
+
+```json
+{
+  "$schema": "../schema/zbmk-suite.schema.json",
+  "name": "mobile-agent",
+  "profile": "mobile",
+  "defaults": { "warmups": 1, "runs": 10, "timeout_ms": 30000, "sample_interval_ms": 1 },
+  "runtimes": [
+    { "name": "wasmtime", "kind": "wasmtime" },
+    { "name": "kwa", "kind": "kwa", "binary": "kwa" }
+  ],
+  "benchmarks": [
+    { "name": "fib-20", "module": "../guests/fib.wasm", "export": "fib", "args": ["20"],
+      "expect": { "stdout": "6765", "mode": "last_token" } }
+  ]
+}
+```
+
+An agent writes JSON, runs `zbmk validate`, then `zbmk run --quiet --format json` and reads
+the report, whose layout is described by
+[`schema/zbmk-report.schema.json`](schema/zbmk-report.schema.json) (`format_version` 1).
+
+### Any CLI
+
+A `cli` runtime runs a command template. `{module}` and `{export}` are replaced inside any
+item; `{args}` as a whole item is replaced by the benchmark's arguments.
+
+```toml
+[[runtimes]]
+name = "sh"
+kind = "cli"
+command = ["/bin/sh", "-c", "{args}"]
+version_args = []               # skip the version probe
+
+[[benchmarks]]
+name = "count-100k"
+args = ["i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done; echo $i"]
+expect = { stdout = "100000" }
+```
+
+### Built-in runtime command lines
+
+| Kind | Command |
+| --- | --- |
+| `wasmtime` | `wasmtime run [args] --invoke <export> <module> <args…>` |
+| `wasmer` | `wasmer run [args] --invoke <export> <module> <args…>` |
+| `wasm3` | `wasm3 [args] --func <export> <module> <args…>` |
+| `wasmedge` | `wasmedge --reactor [args] <module> <export> <args…>` |
+| `kwa` | `kwa run [args] <module> <export> <args…>` (no version flag; identified by binary hash) |
+
+A runtime whose executable is not found is skipped with a note in the terminal and in both
+reports; the run continues.
+
+## Example suites and guests
+
+| File | Profile | Benchmarks |
+| --- | --- | --- |
+| `suites/server.toml` | server | `fib-30`, `fib-35`, `fib-40`, `xorshift-10m` (10 M loop iterations), `fnv-10mib` (FNV-1a over 1 MiB of linear memory, 10 rounds) |
+| `suites/mobile.toml` | mobile | `fib-20`, `fib-25`, `fib-30` |
+| `suites/mobile.json` | mobile | the same, in agent mode |
+| `suites/cli.toml` | server | two `/bin/sh` programs; the CI smoke test |
+
+The guests in `guests/` are hand-written WAT with no imports, because kwa has no WASI yet.
+The `.wasm` files are committed; `just guests` rebuilds them with `wasm-tools parse`.
+
+Sample reports from one run on an Apple M3 Max (wasmtime 50.0.1 and kwa from
+pyrlyn/kwa#5; Wasmer, wasm3 and WasmEdge were not installed and are skipped):
+[`docs/sample/`](docs/sample/) (`server.html`/`.json`, `mobile.html`/`.json`).
+
+## Development
+
+```sh
+just check        # cargo fmt --check, clippy -D warnings, tests
+just schema       # regenerate schema/*.json after changing the suite or report types
+just bench mobile # release build + example suite
+```
+
+A test fails when a committed schema is stale. CI (`.github/workflows/ci.yml`, via
+`pyrlyn/ci`) runs fmt, clippy, the tests and `zbmk run suites/cli.toml` on Linux x86_64 and
+macOS arm64. Crates and tools, each with its reason: [`toolchain.md`](toolchain.md).
+
+## Limitations (first version)
+
+- macOS and Linux only (`wait4(2)`, process groups); Windows does not compile.
+- Each run is a new process, so "latency" includes process start, module load and
+  compilation. There is no in-process (embedding API) mode yet, and no request-per-second
+  HTTP-proxy scenario.
+- No JSON-parsing or BLAKE3 guest yet: without WASI they need a compiled guest (Rust or C to
+  `wasm32-unknown-unknown`), which is planned.
+- RSS sampling misses processes that finish within one interval; `peak_rss_bytes` (from the
+  OS) covers them. The sampler adds a little CPU load of its own on the host.
+- Binary size is the size of one file; a runtime that loads shared libraries (WasmEdge) is
+  larger than reported unless `size_path` points at the main library.
+- No YAML; TOML is the human format.
+- No statistical comparison between runtimes (confidence intervals, outlier rejection) and no
+  history across reports yet.

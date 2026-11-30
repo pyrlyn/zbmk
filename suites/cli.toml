@@ -1,0 +1,26 @@
+# Any CLI: a `cli` runtime runs a command template. Placeholders: {module}, {export}, and
+# {args} as a whole item (replaced by the benchmark's arguments).
+name = "cli"
+description = "Plain CLI programs: no Wasm involved"
+profile = "server"
+
+[defaults]
+warmups = 1
+runs = 5
+
+[[runtimes]]
+name = "sh"
+kind = "cli"
+command = ["/bin/sh", "-c", "{args}"]
+version_args = []    # /bin/sh has no portable version flag
+
+[[benchmarks]]
+name = "count-100k"
+args = ["i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done; echo $i"]
+ops_per_run = 100000
+expect = { stdout = "100000" }
+
+[[benchmarks]]
+name = "stderr-check"
+args = ["echo oops >&2; exit 3"]
+expect = { stderr = "oops", exit_code = 3 }

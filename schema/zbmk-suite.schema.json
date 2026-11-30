@@ -1,0 +1,393 @@
+{
+  "$defs": {
+    "Benchmark": {
+      "additionalProperties": false,
+      "description": "One program to measure.",
+      "properties": {
+        "args": {
+          "default": [],
+          "description": "Arguments of the function or the CLI.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "expect": {
+          "$ref": "#/$defs/Expect",
+          "default": {
+            "exit_code": 0,
+            "mode": "trimmed"
+          },
+          "description": "What a correct run prints and returns."
+        },
+        "export": {
+          "description": "Exported function to call. Required on Wasm runtimes.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "module": {
+          "description": "Wasm module (relative to the suite file). Required on Wasm runtimes.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Unique name.",
+          "type": "string"
+        },
+        "ops_per_run": {
+          "description": "Units of work one run performs (iterations, bytes); throughput is reported per second.",
+          "format": "uint64",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "runs": {
+          "description": "Overrides `defaults.runs`.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "runtimes": {
+          "default": [],
+          "description": "Restrict the benchmark to these runtime names; empty means every runtime.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "timeout_ms": {
+          "description": "Overrides `defaults.timeout_ms`.",
+          "format": "uint64",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "warmups": {
+          "description": "Overrides `defaults.warmups`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "Expect": {
+      "additionalProperties": false,
+      "description": "Expected result of every run. A mismatch fails the case.",
+      "properties": {
+        "exit_code": {
+          "default": 0,
+          "description": "Expected exit code.",
+          "format": "int32",
+          "type": "integer"
+        },
+        "mode": {
+          "$ref": "#/$defs/MatchMode",
+          "default": "trimmed",
+          "description": "How `stdout` and `stderr` are compared."
+        },
+        "stderr": {
+          "description": "Expected stderr; not checked when absent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stdout": {
+          "description": "Expected stdout; not checked when absent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "MatchMode": {
+      "description": "How expected output is compared with the actual output.",
+      "oneOf": [
+        {
+          "const": "exact",
+          "description": "Byte-for-byte equality.",
+          "type": "string"
+        },
+        {
+          "const": "trimmed",
+          "description": "Equality after trimming leading and trailing whitespace.",
+          "type": "string"
+        },
+        {
+          "const": "contains",
+          "description": "The output contains the expected text.",
+          "type": "string"
+        },
+        {
+          "const": "last_token",
+          "description": "The last whitespace-separated token equals the expected text. Use it for a function\nresult: runtimes decorate results differently (`wasm3` prints `Result: 42`).",
+          "type": "string"
+        }
+      ]
+    },
+    "Profile": {
+      "description": "What a suite is tuned for; decides which metrics the report puts first.",
+      "oneOf": [
+        {
+          "const": "server",
+          "description": "Throughput, latency percentiles and CPU use.",
+          "type": "string"
+        },
+        {
+          "const": "mobile",
+          "description": "Runtime binary size, peak RSS and cold start.",
+          "type": "string"
+        }
+      ]
+    },
+    "RunSettings": {
+      "additionalProperties": false,
+      "description": "Repetition and limits of one benchmark on one runtime.",
+      "properties": {
+        "runs": {
+          "default": 10,
+          "description": "Measured runs.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "sample_interval_ms": {
+          "default": 2,
+          "description": "Interval between RSS samples while a run is in progress.",
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "timeout_ms": {
+          "default": 60000,
+          "description": "A run that takes longer is killed and the case fails.",
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "warmups": {
+          "default": 3,
+          "description": "Unmeasured runs after the cold-start run.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "RuntimeConfig": {
+      "additionalProperties": false,
+      "description": "One runtime: a built-in Wasm adapter or a plain CLI.",
+      "properties": {
+        "args": {
+          "default": [],
+          "description": "Extra flags placed after the runtime's subcommand, before the module.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "binary": {
+          "description": "Executable: a name looked up on `PATH`, or a path (relative to the suite file).\nDefaults to the kind's name; required for `cli` unless `command` is set.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "command": {
+          "default": [],
+          "description": "`cli` only: the program and its arguments. Placeholders: `{module}`, `{export}`, and\n`{args}` (as a whole item, replaced by the benchmark's arguments).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "$ref": "#/$defs/RuntimeKind",
+          "description": "The adapter."
+        },
+        "name": {
+          "description": "Unique name used in reports and in `benchmarks[].runtimes`.",
+          "type": "string"
+        },
+        "size_path": {
+          "description": "File whose size is reported as the runtime's binary size, when `binary` is a shim.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version_args": {
+          "description": "Arguments that print the version. Defaults to `--version`; empty skips the probe\n(`kwa` has no version flag, so its binary hash identifies it).",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "RuntimeKind": {
+      "description": "Which adapter turns a benchmark into a command line.",
+      "oneOf": [
+        {
+          "const": "wasmtime",
+          "description": "`wasmtime run --invoke <export> <module> <args>`",
+          "type": "string"
+        },
+        {
+          "const": "wasmer",
+          "description": "`wasmer run --invoke <export> <module> <args>`",
+          "type": "string"
+        },
+        {
+          "const": "wasm3",
+          "description": "`wasm3 --func <export> <module> <args>`",
+          "type": "string"
+        },
+        {
+          "const": "wasmedge",
+          "description": "`wasmedge --reactor <module> <export> <args>`",
+          "type": "string"
+        },
+        {
+          "const": "kwa",
+          "description": "`kwa run <module> <export> <args>`",
+          "type": "string"
+        },
+        {
+          "const": "cli",
+          "description": "Any program; the command line comes from `command`.",
+          "type": "string"
+        }
+      ]
+    },
+    "ToolProbe": {
+      "additionalProperties": false,
+      "description": "A tool whose version is recorded, such as the compiler that built the guest modules.",
+      "properties": {
+        "command": {
+          "description": "Program and arguments that print the version.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "name": {
+          "description": "Name shown in the report.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "command"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/pyrlyn/zbmk/main/schema/zbmk-suite.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A benchmark suite: what to run, on which runtimes, how often and what output is correct.",
+  "properties": {
+    "$schema": {
+      "description": "Optional schema reference for editors; ignored by zbmk.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "benchmarks": {
+      "description": "The benchmarks.",
+      "items": {
+        "$ref": "#/$defs/Benchmark"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "defaults": {
+      "$ref": "#/$defs/RunSettings",
+      "default": {
+        "runs": 10,
+        "sample_interval_ms": 2,
+        "timeout_ms": 60000,
+        "warmups": 3
+      },
+      "description": "Run settings for every benchmark unless the benchmark overrides them."
+    },
+    "description": {
+      "description": "Free text shown in reports.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "name": {
+      "description": "Suite name, shown in reports.",
+      "type": "string"
+    },
+    "profile": {
+      "$ref": "#/$defs/Profile",
+      "default": "server",
+      "description": "What the suite is tuned for."
+    },
+    "record_env": {
+      "default": [],
+      "description": "Environment variables whose values go into the report (for example `RUSTFLAGS`).",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "runtimes": {
+      "default": [],
+      "description": "Runtimes to run on. Empty means the five built-in Wasm runtimes with default binaries.",
+      "items": {
+        "$ref": "#/$defs/RuntimeConfig"
+      },
+      "type": "array"
+    },
+    "tools": {
+      "default": [],
+      "description": "Extra tools (compilers, converters) whose versions go into the report.",
+      "items": {
+        "$ref": "#/$defs/ToolProbe"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "name",
+    "benchmarks"
+  ],
+  "title": "zbmk suite",
+  "type": "object"
+}

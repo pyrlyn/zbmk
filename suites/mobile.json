@@ -1,0 +1,22 @@
+{
+  "$schema": "../schema/zbmk-suite.schema.json",
+  "name": "mobile-agent",
+  "description": "Agent-mode twin of mobile.toml: strict JSON, validated against the schema",
+  "profile": "mobile",
+  "defaults": { "warmups": 1, "runs": 10, "timeout_ms": 30000, "sample_interval_ms": 1 },
+  "runtimes": [
+    { "name": "wasmtime", "kind": "wasmtime" },
+    { "name": "wasmer", "kind": "wasmer" },
+    { "name": "wasm3", "kind": "wasm3" },
+    { "name": "wasmedge", "kind": "wasmedge" },
+    { "name": "kwa", "kind": "kwa", "binary": "kwa" }
+  ],
+  "benchmarks": [
+    { "name": "fib-20", "module": "../guests/fib.wasm", "export": "fib", "args": ["20"],
+      "expect": { "stdout": "6765", "mode": "last_token" } },
+    { "name": "fib-25", "module": "../guests/fib.wasm", "export": "fib", "args": ["25"],
+      "expect": { "stdout": "75025", "mode": "last_token" } },
+    { "name": "fib-30", "module": "../guests/fib.wasm", "export": "fib", "args": ["30"],
+      "expect": { "stdout": "832040", "mode": "last_token" } }
+  ]
+}

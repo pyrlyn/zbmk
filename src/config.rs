@@ -1,0 +1,700 @@
+//! Owns the suite configuration: the Rust types, loading from TOML (human mode, with
+//! comments) or JSON (agent mode), validation against the JSON Schema generated from the same
+//! types, the semantic checks a schema cannot express, and schema export. No other module
+//! parses a config file.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use schemars::{JsonSchema, schema_for};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::error::{Error, Result};
+
+/// `$id` written into the generated suite schema.
+pub const SUITE_SCHEMA_ID: &str =
+    "https://raw.githubusercontent.com/pyrlyn/zbmk/main/schema/zbmk-suite.schema.json";
+/// Repository path of the committed suite schema.
+pub const SUITE_SCHEMA_PATH: &str = "schema/zbmk-suite.schema.json";
+
+/// Warm-up runs before the measured runs when a suite does not say.
+pub const DEFAULT_WARMUPS: u32 = 3;
+/// Measured runs when a suite does not say.
+pub const DEFAULT_RUNS: u32 = 10;
+/// Per-run timeout when a suite does not say: one minute.
+pub const DEFAULT_TIMEOUT_MS: u64 = 60_000;
+/// Interval between RSS samples of a running process when a suite does not say.
+pub const DEFAULT_SAMPLE_INTERVAL_MS: u64 = 2;
+
+const TOML_EXTENSION: &str = "toml";
+const JSON_EXTENSION: &str = "json";
+
+/// What a suite is tuned for; decides which metrics the report puts first.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Profile {
+    /// Throughput, latency percentiles and CPU use.
+    #[default]
+    Server,
+    /// Runtime binary size, peak RSS and cold start.
+    Mobile,
+}
+
+/// Which adapter turns a benchmark into a command line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeKind {
+    /// `wasmtime run --invoke <export> <module> <args>`
+    Wasmtime,
+    /// `wasmer run --invoke <export> <module> <args>`
+    Wasmer,
+    /// `wasm3 --func <export> <module> <args>`
+    Wasm3,
+    /// `wasmedge --reactor <module> <export> <args>`
+    Wasmedge,
+    /// `kwa run <module> <export> <args>`
+    Kwa,
+    /// Any program; the command line comes from `command`.
+    Cli,
+}
+
+impl RuntimeKind {
+    /// The kinds that run a Wasm module (everything but `cli`).
+    pub const WASM: [RuntimeKind; 5] = [
+        RuntimeKind::Wasmtime,
+        RuntimeKind::Wasmer,
+        RuntimeKind::Wasm3,
+        RuntimeKind::Wasmedge,
+        RuntimeKind::Kwa,
+    ];
+
+    /// The name used in configs and reports.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RuntimeKind::Wasmtime => "wasmtime",
+            RuntimeKind::Wasmer => "wasmer",
+            RuntimeKind::Wasm3 => "wasm3",
+            RuntimeKind::Wasmedge => "wasmedge",
+            RuntimeKind::Kwa => "kwa",
+            RuntimeKind::Cli => "cli",
+        }
+    }
+
+    /// The executable looked up on `PATH` when a runtime sets no `binary`.
+    pub fn default_binary(self) -> Option<&'static str> {
+        match self {
+            RuntimeKind::Cli => None,
+            other => Some(other.as_str()),
+        }
+    }
+}
+
+/// How expected output is compared with the actual output.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MatchMode {
+    /// Byte-for-byte equality.
+    Exact,
+    /// Equality after trimming leading and trailing whitespace.
+    #[default]
+    Trimmed,
+    /// The output contains the expected text.
+    Contains,
+    /// The last whitespace-separated token equals the expected text. Use it for a function
+    /// result: runtimes decorate results differently (`wasm3` prints `Result: 42`).
+    LastToken,
+}
+
+/// A benchmark suite: what to run, on which runtimes, how often and what output is correct.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(title = "zbmk suite")]
+pub struct Suite {
+    /// Optional schema reference for editors; ignored by zbmk.
+    #[serde(rename = "$schema", default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
+    /// Suite name, shown in reports.
+    pub name: String,
+    /// Free text shown in reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// What the suite is tuned for.
+    #[serde(default)]
+    pub profile: Profile,
+    /// Run settings for every benchmark unless the benchmark overrides them.
+    #[serde(default)]
+    pub defaults: RunSettings,
+    /// Runtimes to run on. Empty means the five built-in Wasm runtimes with default binaries.
+    #[serde(default)]
+    pub runtimes: Vec<RuntimeConfig>,
+    /// Extra tools (compilers, converters) whose versions go into the report.
+    #[serde(default)]
+    pub tools: Vec<ToolProbe>,
+    /// Environment variables whose values go into the report (for example `RUSTFLAGS`).
+    #[serde(default)]
+    pub record_env: Vec<String>,
+    /// The benchmarks.
+    #[schemars(length(min = 1))]
+    pub benchmarks: Vec<Benchmark>,
+}
+
+/// Repetition and limits of one benchmark on one runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunSettings {
+    /// Unmeasured runs after the cold-start run.
+    #[serde(default = "default_warmups")]
+    pub warmups: u32,
+    /// Measured runs.
+    #[serde(default = "default_runs")]
+    #[schemars(range(min = 1))]
+    pub runs: u32,
+    /// A run that takes longer is killed and the case fails.
+    #[serde(default = "default_timeout_ms")]
+    #[schemars(range(min = 1))]
+    pub timeout_ms: u64,
+    /// Interval between RSS samples while a run is in progress.
+    #[serde(default = "default_sample_interval_ms")]
+    #[schemars(range(min = 1))]
+    pub sample_interval_ms: u64,
+}
+
+impl Default for RunSettings {
+    fn default() -> Self {
+        Self {
+            warmups: DEFAULT_WARMUPS,
+            runs: DEFAULT_RUNS,
+            timeout_ms: DEFAULT_TIMEOUT_MS,
+            sample_interval_ms: DEFAULT_SAMPLE_INTERVAL_MS,
+        }
+    }
+}
+
+fn default_warmups() -> u32 {
+    DEFAULT_WARMUPS
+}
+fn default_runs() -> u32 {
+    DEFAULT_RUNS
+}
+fn default_timeout_ms() -> u64 {
+    DEFAULT_TIMEOUT_MS
+}
+fn default_sample_interval_ms() -> u64 {
+    DEFAULT_SAMPLE_INTERVAL_MS
+}
+
+/// One runtime: a built-in Wasm adapter or a plain CLI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeConfig {
+    /// Unique name used in reports and in `benchmarks[].runtimes`.
+    pub name: String,
+    /// The adapter.
+    pub kind: RuntimeKind,
+    /// Executable: a name looked up on `PATH`, or a path (relative to the suite file).
+    /// Defaults to the kind's name; required for `cli` unless `command` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary: Option<String>,
+    /// Extra flags placed after the runtime's subcommand, before the module.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// `cli` only: the program and its arguments. Placeholders: `{module}`, `{export}`, and
+    /// `{args}` (as a whole item, replaced by the benchmark's arguments).
+    #[serde(default)]
+    pub command: Vec<String>,
+    /// Arguments that print the version. Defaults to `--version`; empty skips the probe
+    /// (`kwa` has no version flag, so its binary hash identifies it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_args: Option<Vec<String>>,
+    /// File whose size is reported as the runtime's binary size, when `binary` is a shim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_path: Option<String>,
+}
+
+/// A tool whose version is recorded, such as the compiler that built the guest modules.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolProbe {
+    /// Name shown in the report.
+    pub name: String,
+    /// Program and arguments that print the version.
+    #[schemars(length(min = 1))]
+    pub command: Vec<String>,
+}
+
+/// One program to measure.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Benchmark {
+    /// Unique name.
+    pub name: String,
+    /// Wasm module (relative to the suite file). Required on Wasm runtimes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module: Option<String>,
+    /// Exported function to call. Required on Wasm runtimes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export: Option<String>,
+    /// Arguments of the function or the CLI.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Units of work one run performs (iterations, bytes); throughput is reported per second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub ops_per_run: Option<u64>,
+    /// Restrict the benchmark to these runtime names; empty means every runtime.
+    #[serde(default)]
+    pub runtimes: Vec<String>,
+    /// Overrides `defaults.warmups`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warmups: Option<u32>,
+    /// Overrides `defaults.runs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub runs: Option<u32>,
+    /// Overrides `defaults.timeout_ms`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub timeout_ms: Option<u64>,
+    /// What a correct run prints and returns.
+    #[serde(default)]
+    pub expect: Expect,
+}
+
+impl Benchmark {
+    /// The suite defaults with this benchmark's overrides applied.
+    pub fn settings(&self, defaults: RunSettings) -> RunSettings {
+        RunSettings {
+            warmups: self.warmups.unwrap_or(defaults.warmups),
+            runs: self.runs.unwrap_or(defaults.runs),
+            timeout_ms: self.timeout_ms.unwrap_or(defaults.timeout_ms),
+            sample_interval_ms: defaults.sample_interval_ms,
+        }
+    }
+}
+
+/// Expected result of every run. A mismatch fails the case.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Expect {
+    /// Expected stdout; not checked when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdout: Option<String>,
+    /// Expected stderr; not checked when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stderr: Option<String>,
+    /// How `stdout` and `stderr` are compared.
+    #[serde(default)]
+    pub mode: MatchMode,
+    /// Expected exit code.
+    #[serde(default)]
+    pub exit_code: i32,
+}
+
+/// A suite read from disk, with what the report needs about its source.
+#[derive(Debug, Clone)]
+pub struct LoadedSuite {
+    pub suite: Suite,
+    /// The file it came from.
+    pub path: PathBuf,
+    /// Directory that relative paths in the suite are resolved against.
+    pub base_dir: PathBuf,
+    /// SHA-256 of the file's bytes.
+    pub sha256: String,
+}
+
+impl LoadedSuite {
+    /// Resolves a path written in the suite relative to the suite's directory.
+    pub fn resolve(&self, path: &str) -> PathBuf {
+        let candidate = Path::new(path);
+        if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else {
+            self.base_dir.join(candidate)
+        }
+    }
+
+    /// The runtimes to use: the configured ones, or the built-in Wasm runtimes.
+    pub fn runtimes(&self) -> Vec<RuntimeConfig> {
+        if self.suite.runtimes.is_empty() {
+            builtin_runtimes()
+        } else {
+            self.suite.runtimes.clone()
+        }
+    }
+}
+
+/// The five built-in Wasm runtimes with their default binaries.
+pub fn builtin_runtimes() -> Vec<RuntimeConfig> {
+    RuntimeKind::WASM
+        .iter()
+        .map(|kind| RuntimeConfig {
+            name: kind.as_str().to_owned(),
+            kind: *kind,
+            binary: None,
+            args: Vec::new(),
+            command: Vec::new(),
+            version_args: None,
+            size_path: None,
+        })
+        .collect()
+}
+
+/// Reads, schema-validates and checks a suite. `.toml` is the human format, `.json` the agent
+/// format; both are validated against the same schema.
+pub fn load(path: &Path) -> Result<LoadedSuite> {
+    let bytes = std::fs::read(path).map_err(|source| Error::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let text = String::from_utf8_lossy(&bytes);
+    let suite = parse(path, &text)?;
+    // Absolute, because runs execute with the suite directory as their working directory:
+    // a relative module path would otherwise be resolved twice.
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let base_dir = std::path::absolute(parent).map_err(|source| Error::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    Ok(LoadedSuite {
+        suite,
+        path: path.to_path_buf(),
+        base_dir,
+        sha256: hex_digest(&bytes),
+    })
+}
+
+/// Parses and validates suite text; the extension of `path` picks the format.
+pub fn parse(path: &Path, text: &str) -> Result<Suite> {
+    let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
+    let value: serde_json::Value = match extension {
+        TOML_EXTENSION => toml::from_str(text).map_err(|err| Error::Toml {
+            path: path.to_path_buf(),
+            message: err.to_string(),
+        })?,
+        JSON_EXTENSION => serde_json::from_str(text).map_err(|source| Error::Json {
+            path: path.to_path_buf(),
+            source,
+        })?,
+        _ => {
+            return Err(Error::UnknownFormat {
+                path: path.to_path_buf(),
+            });
+        }
+    };
+    let errors = schema_errors(&value)?;
+    if !errors.is_empty() {
+        return Err(Error::Schema {
+            path: path.to_path_buf(),
+            errors,
+        });
+    }
+    let suite: Suite = serde_json::from_value(value).map_err(|source| Error::Json {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    check(&suite).map_err(|message| Error::Invalid {
+        path: path.to_path_buf(),
+        message,
+    })?;
+    Ok(suite)
+}
+
+/// Every place where `value` breaks the suite schema, as `<json pointer>: <reason>`.
+pub fn schema_errors(value: &serde_json::Value) -> Result<Vec<String>> {
+    let schema = suite_schema()?;
+    let validator =
+        jsonschema::validator_for(&schema).map_err(|err| Error::InternalSchema(err.to_string()))?;
+    Ok(validator
+        .iter_errors(value)
+        .map(|err| {
+            let pointer = err.instance_path().to_string();
+            let location = if pointer.is_empty() {
+                "/".to_owned()
+            } else {
+                pointer
+            };
+            format!("{location}: {err}")
+        })
+        .collect())
+}
+
+/// Rules the schema cannot express: unique names, known runtime references, and the inputs
+/// each adapter needs.
+fn check(suite: &Suite) -> std::result::Result<(), String> {
+    let runtimes = if suite.runtimes.is_empty() {
+        builtin_runtimes()
+    } else {
+        suite.runtimes.clone()
+    };
+    let mut runtime_names = BTreeSet::new();
+    for runtime in &runtimes {
+        if !runtime_names.insert(runtime.name.as_str()) {
+            return Err(format!("duplicate runtime name `{}`", runtime.name));
+        }
+        if runtime.kind == RuntimeKind::Cli && runtime.command.is_empty() {
+            return Err(format!(
+                "runtime `{}` is kind `cli` and needs a non-empty `command`",
+                runtime.name
+            ));
+        }
+        if runtime.kind != RuntimeKind::Cli && !runtime.command.is_empty() {
+            return Err(format!(
+                "runtime `{}`: `command` is only for kind `cli`; use `args` for extra flags",
+                runtime.name
+            ));
+        }
+    }
+    let mut bench_names = BTreeSet::new();
+    for bench in &suite.benchmarks {
+        if !bench_names.insert(bench.name.as_str()) {
+            return Err(format!("duplicate benchmark name `{}`", bench.name));
+        }
+        for name in &bench.runtimes {
+            if !runtime_names.contains(name.as_str()) {
+                return Err(format!(
+                    "benchmark `{}` names unknown runtime `{name}`",
+                    bench.name
+                ));
+            }
+        }
+        let needs_module = runtimes.iter().any(|runtime| {
+            runtime.kind != RuntimeKind::Cli
+                && (bench.runtimes.is_empty() || bench.runtimes.contains(&runtime.name))
+        });
+        if needs_module && (bench.module.is_none() || bench.export.is_none()) {
+            return Err(format!(
+                "benchmark `{}` runs on a Wasm runtime and needs `module` and `export`",
+                bench.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The suite JSON Schema, generated from [`Suite`].
+pub fn suite_schema() -> Result<serde_json::Value> {
+    let mut value = serde_json::to_value(schema_for!(Suite)).map_err(Error::Serialize)?;
+    if let Some(object) = value.as_object_mut() {
+        object.insert("$id".to_owned(), SUITE_SCHEMA_ID.into());
+    }
+    Ok(value)
+}
+
+/// Pretty-printed schema text with a trailing newline, as committed in the repository.
+pub fn schema_text(value: &serde_json::Value) -> Result<String> {
+    serde_json::to_string_pretty(value)
+        .map(|text| text + "\n")
+        .map_err(Error::Serialize)
+}
+
+/// Lowercase hex SHA-256 of `bytes`.
+pub fn hex_digest(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use indoc::indoc;
+
+    const COMMITTED_SCHEMA: &str = include_str!("../schema/zbmk-suite.schema.json");
+
+    fn toml_path() -> &'static Path {
+        Path::new("suite.toml")
+    }
+
+    fn json_path() -> &'static Path {
+        Path::new("suite.json")
+    }
+
+    #[test]
+    fn committed_suite_schema_is_current() {
+        let fresh = schema_text(&suite_schema().unwrap()).unwrap();
+        assert_eq!(
+            fresh, COMMITTED_SCHEMA,
+            "run `cargo run -- schema --write {SUITE_SCHEMA_PATH}`"
+        );
+    }
+
+    #[test]
+    fn toml_suite_with_comments_parses_and_fills_defaults() {
+        let suite = parse(
+            toml_path(),
+            indoc! {r#"
+                # human mode: comments are fine
+                name = "fib"
+                profile = "mobile"
+
+                [[benchmarks]]
+                name = "fib-20"
+                module = "fib.wasm"   # relative to this file
+                export = "fib"
+                args = ["20"]
+                expect = { stdout = "6765", mode = "last_token" }
+            "#},
+        )
+        .unwrap();
+        assert_eq!(suite.profile, Profile::Mobile);
+        assert_eq!(suite.defaults, RunSettings::default());
+        assert_eq!(suite.benchmarks[0].expect.mode, MatchMode::LastToken);
+        assert_eq!(suite.benchmarks[0].expect.exit_code, 0);
+    }
+
+    #[test]
+    fn json_suite_with_schema_reference_parses() {
+        let suite = parse(
+            json_path(),
+            indoc! {r#"
+                {
+                  "$schema": "../schema/zbmk-suite.schema.json",
+                  "name": "cli",
+                  "runtimes": [{"name": "echo", "kind": "cli", "command": ["echo", "{args}"]}],
+                  "benchmarks": [{"name": "hello", "args": ["hi"], "expect": {"stdout": "hi"}}]
+                }
+            "#},
+        )
+        .unwrap();
+        assert_eq!(suite.runtimes[0].kind, RuntimeKind::Cli);
+    }
+
+    #[test]
+    fn unknown_key_is_rejected_by_the_schema_with_its_location() {
+        let err = parse(
+            json_path(),
+            r#"{"name": "x", "benchmarks": [{"name": "b", "module": "m", "export": "f", "iters": 3}]}"#,
+        )
+        .unwrap_err();
+        let Error::Schema { errors, .. } = err else {
+            panic!("expected a schema error, got {err}");
+        };
+        assert!(
+            errors.iter().any(|e| e.starts_with("/benchmarks/0")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn zero_runs_is_rejected_by_the_schema() {
+        let err = parse(
+            toml_path(),
+            indoc! {r#"
+                name = "x"
+                defaults = { runs = 0 }
+                [[benchmarks]]
+                name = "b"
+                module = "m.wasm"
+                export = "f"
+            "#},
+        )
+        .unwrap_err();
+        assert!(matches!(err, Error::Schema { .. }), "{err}");
+    }
+
+    #[test]
+    fn unknown_runtime_kind_is_rejected_by_the_schema() {
+        let err = parse(
+            json_path(),
+            r#"{"name": "x", "runtimes": [{"name": "w", "kind": "wazero"}], "benchmarks": [{"name": "b"}]}"#,
+        )
+        .unwrap_err();
+        assert!(matches!(err, Error::Schema { .. }), "{err}");
+    }
+
+    #[test]
+    fn empty_benchmark_list_is_rejected() {
+        let err = parse(json_path(), r#"{"name": "x", "benchmarks": []}"#).unwrap_err();
+        assert!(matches!(err, Error::Schema { .. }), "{err}");
+    }
+
+    #[test]
+    fn wasm_benchmark_without_export_is_invalid() {
+        let err = parse(
+            json_path(),
+            r#"{"name": "x", "benchmarks": [{"name": "b", "module": "m.wasm"}]}"#,
+        )
+        .unwrap_err();
+        assert!(matches!(err, Error::Invalid { .. }), "{err}");
+    }
+
+    #[test]
+    fn benchmark_naming_an_unknown_runtime_is_invalid() {
+        let err = parse(
+            json_path(),
+            r#"{"name": "x", "benchmarks": [{"name": "b", "module": "m", "export": "f", "runtimes": ["nope"]}]}"#,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("unknown runtime `nope`"), "{err}");
+    }
+
+    #[test]
+    fn cli_runtime_without_command_is_invalid() {
+        let err = parse(
+            json_path(),
+            r#"{"name": "x", "runtimes": [{"name": "c", "kind": "cli"}], "benchmarks": [{"name": "b"}]}"#,
+        )
+        .unwrap_err();
+        assert!(matches!(err, Error::Invalid { .. }), "{err}");
+    }
+
+    #[test]
+    fn unsupported_extension_is_rejected() {
+        let err = parse(Path::new("suite.ini"), "").unwrap_err();
+        assert!(matches!(err, Error::UnknownFormat { .. }));
+    }
+
+    #[test]
+    fn benchmark_overrides_replace_defaults() {
+        let bench = Benchmark {
+            name: "b".into(),
+            module: None,
+            export: None,
+            args: Vec::new(),
+            ops_per_run: None,
+            runtimes: Vec::new(),
+            warmups: Some(0),
+            runs: Some(2),
+            timeout_ms: None,
+            expect: Expect::default(),
+        };
+        let settings = bench.settings(RunSettings::default());
+        assert_eq!(settings.warmups, 0);
+        assert_eq!(settings.runs, 2);
+        assert_eq!(settings.timeout_ms, DEFAULT_TIMEOUT_MS);
+    }
+
+    #[test]
+    fn every_committed_example_suite_is_valid() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("suites");
+        let mut count = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            load(&path).unwrap_or_else(|err| panic!("{err}"));
+            count += 1;
+        }
+        assert!(count > 0, "no suites in {}", dir.display());
+    }
+
+    #[test]
+    fn relative_suite_path_gets_an_absolute_base_dir() {
+        // Regression: runs use the suite directory as cwd, so a relative base dir made
+        // `suites/../guests/fib.wasm` resolve against `suites/` a second time.
+        let loaded = load(Path::new("suites/mobile.toml")).unwrap();
+        assert!(loaded.base_dir.is_absolute());
+        assert!(loaded.resolve("../guests/fib.wasm").is_file());
+    }
+
+    #[test]
+    fn hex_digest_matches_known_sha256() {
+        assert_eq!(
+            hex_digest(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+}

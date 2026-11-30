@@ -1,0 +1,37 @@
+# Rust CI through pyrlyn/ci's ci-rust.yml: fmt once, then clippy --all-targets with
+# -D warnings, check, and the tests per target, plus a smoke run of the CLI example suite.
+# Targets: Linux x86_64 and macOS arm64. Windows is not supported (zbmk uses wait4(2)).
+# Shared workflows: https://github.com/pyrlyn/ci/blob/main/docs/reusable-workflows.md
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Rust comes from mise.toml (1.100.0), the single source of the pin.
+  rust:
+    uses: pyrlyn/ci/.github/workflows/ci-rust.yml@main
+    # ci-rust cancels the whole run when a job fails, which needs `actions: write`.
+    permissions:
+      contents: read
+      actions: write
+    with:
+      matrix: '[{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu"},{"os":"xcode-27","target":"aarch64-apple-darwin"}]'
+      test-command: >-
+        cargo test $PACKAGE_ARGS --all-targets $FEATURE_ARGS $LOCKED_ARGS &&
+        cargo run $LOCKED_ARGS -- run suites/cli.toml --out target/zbmk-smoke

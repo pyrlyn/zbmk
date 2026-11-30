@@ -1,0 +1,35 @@
+# Mobile / embedded profile: runtime binary size, peak RSS and cold start, on small inputs.
+name = "mobile"
+description = "fib(20..30): cold start, peak memory and binary size of every installed Wasm runtime"
+profile = "mobile"
+
+[defaults]
+warmups = 1
+runs = 10
+timeout_ms = 30000
+sample_interval_ms = 1   # short runs: sample often
+
+[[tools]]
+name = "wasm-tools"
+command = ["wasm-tools", "--version"]
+
+[[benchmarks]]
+name = "fib-20"
+module = "../guests/fib.wasm"
+export = "fib"
+args = ["20"]
+expect = { stdout = "6765", mode = "last_token" }
+
+[[benchmarks]]
+name = "fib-25"
+module = "../guests/fib.wasm"
+export = "fib"
+args = ["25"]
+expect = { stdout = "75025", mode = "last_token" }
+
+[[benchmarks]]
+name = "fib-30"
+module = "../guests/fib.wasm"
+export = "fib"
+args = ["30"]
+expect = { stdout = "832040", mode = "last_token" }

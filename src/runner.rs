@@ -1,0 +1,550 @@
+//! Runs a loaded suite: resolves each runtime (skipping missing ones with a note), runs every
+//! benchmark on every runtime as cold start, warm-ups and measured runs, verifies every run,
+//! and assembles the [`Report`]. It prints nothing; progress goes to a callback.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::adapter::{self, Invocation, Runtime};
+use crate::config::{Benchmark, LoadedSuite, RunSettings};
+use crate::error::{Error, Result};
+use crate::measure::{self, Limits, Measurement};
+use crate::provenance;
+use crate::report::{
+    Availability, CaseResult, CaseStatus, Metrics, Report, RssSampled, RunRecord, RuntimeInfo,
+    SuiteInfo, ToolInfo, Totals,
+};
+use crate::stats::summarize;
+use crate::verify;
+
+const PERCENT: f64 = 100.0;
+const NANOS_PER_SEC: f64 = 1e9;
+
+/// Command-line overrides of a suite.
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    /// Only these runtime names; empty means all.
+    pub runtimes: Vec<String>,
+    /// Only these benchmark names; empty means all.
+    pub benchmarks: Vec<String>,
+    /// Runtime name to executable, replacing the suite's `binary`.
+    pub binaries: BTreeMap<String, String>,
+    /// Replaces every benchmark's `runs`.
+    pub runs: Option<u32>,
+    /// Replaces every benchmark's `warmups`.
+    pub warmups: Option<u32>,
+}
+
+/// Progress reported while a suite runs.
+#[derive(Debug)]
+pub enum Event<'a> {
+    RuntimeSkipped {
+        name: &'a str,
+        note: &'a str,
+    },
+    RuntimeReady {
+        info: &'a RuntimeInfo,
+    },
+    CaseStarted {
+        benchmark: &'a str,
+        runtime: &'a str,
+    },
+    CaseFinished {
+        case: &'a CaseResult,
+    },
+}
+
+struct ResolvedRuntime {
+    adapter: Box<dyn Runtime>,
+    info: RuntimeInfo,
+    path: Option<PathBuf>,
+}
+
+/// Runs the suite and returns the report. Errors only on bad options; failing runs are
+/// recorded as failed cases.
+pub fn run_suite(
+    loaded: &LoadedSuite,
+    options: &Options,
+    on_event: &mut dyn FnMut(Event<'_>),
+) -> Result<Report> {
+    let started_unix_ms = provenance::unix_ms_now();
+    let suite = &loaded.suite;
+    let configs = loaded.runtimes();
+    check_names(loaded, options, &configs)?;
+
+    let mut runtimes = Vec::new();
+    for mut config in configs {
+        if !options.runtimes.is_empty() && !options.runtimes.contains(&config.name) {
+            continue;
+        }
+        if let Some(binary) = options.binaries.get(&config.name) {
+            config.binary = Some(binary.clone());
+        }
+        let adapter = adapter::build(&config, &loaded.base_dir);
+        let size_path = config.size_path.as_deref().map(|path| loaded.resolve(path));
+        let resolved = resolve_runtime(adapter, size_path.as_deref());
+        match resolved.info.status {
+            Availability::Skipped => on_event(Event::RuntimeSkipped {
+                name: &resolved.info.name,
+                note: resolved.info.note.as_deref().unwrap_or_default(),
+            }),
+            Availability::Available => on_event(Event::RuntimeReady {
+                info: &resolved.info,
+            }),
+        }
+        runtimes.push(resolved);
+    }
+
+    let mut module_hashes: BTreeMap<PathBuf, Option<String>> = BTreeMap::new();
+    let mut cases = Vec::new();
+    for bench in &suite.benchmarks {
+        if !options.benchmarks.is_empty() && !options.benchmarks.contains(&bench.name) {
+            continue;
+        }
+        let mut settings = bench.settings(suite.defaults);
+        settings.runs = options.runs.unwrap_or(settings.runs);
+        settings.warmups = options.warmups.unwrap_or(settings.warmups);
+        let module = bench.module.as_deref().map(|path| loaded.resolve(path));
+        let module_sha256 = module.as_ref().and_then(|path| {
+            module_hashes
+                .entry(path.clone())
+                .or_insert_with(|| provenance::sha256_file(path).ok())
+                .clone()
+        });
+        for runtime in &runtimes {
+            if !bench.runtimes.is_empty() && !bench.runtimes.contains(&runtime.info.name) {
+                continue;
+            }
+            on_event(Event::CaseStarted {
+                benchmark: &bench.name,
+                runtime: &runtime.info.name,
+            });
+            let case = run_case(
+                bench,
+                runtime,
+                module.as_deref(),
+                module_sha256.clone(),
+                settings,
+                &loaded.base_dir,
+            );
+            on_event(Event::CaseFinished { case: &case });
+            cases.push(case);
+        }
+    }
+
+    let totals = cases.iter().fold(Totals::default(), |mut totals, case| {
+        match case.status {
+            CaseStatus::Ok => totals.ok += 1,
+            CaseStatus::Failed => totals.failed += 1,
+            CaseStatus::Skipped => totals.skipped += 1,
+        }
+        totals
+    });
+    let tools = suite
+        .tools
+        .iter()
+        .map(|tool| ToolInfo {
+            name: tool.name.clone(),
+            command: tool.command.clone(),
+            version: tool.command.split_first().and_then(|(program, args)| {
+                adapter::find_executable(program)
+                    .and_then(|path| provenance::probe_version(&path, args))
+            }),
+        })
+        .collect();
+    let env = suite
+        .record_env
+        .iter()
+        .map(|name| (name.clone(), std::env::var(name).ok()))
+        .collect();
+
+    Ok(Report {
+        format_version: crate::report::REPORT_FORMAT_VERSION,
+        suite: SuiteInfo {
+            name: suite.name.clone(),
+            description: suite.description.clone(),
+            profile: suite.profile,
+            path: loaded.path.display().to_string(),
+            sha256: loaded.sha256.clone(),
+        },
+        started_unix_ms,
+        finished_unix_ms: provenance::unix_ms_now(),
+        zbmk: provenance::build_info(),
+        host: provenance::host_info(),
+        env,
+        tools,
+        runtimes: runtimes.into_iter().map(|runtime| runtime.info).collect(),
+        cases,
+        totals,
+    })
+}
+
+fn check_names(
+    loaded: &LoadedSuite,
+    options: &Options,
+    configs: &[crate::config::RuntimeConfig],
+) -> Result<()> {
+    let invalid = |message: String| Error::Invalid {
+        path: loaded.path.clone(),
+        message,
+    };
+    for name in options.runtimes.iter().chain(options.binaries.keys()) {
+        if !configs.iter().any(|config| &config.name == name) {
+            return Err(invalid(format!("no runtime named `{name}` in the suite")));
+        }
+    }
+    for name in &options.benchmarks {
+        if !loaded
+            .suite
+            .benchmarks
+            .iter()
+            .any(|bench| &bench.name == name)
+        {
+            return Err(invalid(format!("no benchmark named `{name}` in the suite")));
+        }
+    }
+    Ok(())
+}
+
+fn resolve_runtime(adapter: Box<dyn Runtime>, size_path: Option<&Path>) -> ResolvedRuntime {
+    let path = adapter::find_executable(adapter.program());
+    let mut info = RuntimeInfo {
+        name: adapter.name().to_owned(),
+        kind: adapter.kind(),
+        program: adapter.program().to_owned(),
+        path: path.as_ref().map(|path| path.display().to_string()),
+        status: Availability::Skipped,
+        note: None,
+        version: None,
+        binary_sha256: None,
+        binary_size_bytes: None,
+    };
+    let Some(found) = path.clone() else {
+        info.note = Some(format!(
+            "`{}` not found (not on PATH or not executable); skipped",
+            adapter.program()
+        ));
+        return ResolvedRuntime {
+            adapter,
+            info,
+            path,
+        };
+    };
+    info.status = Availability::Available;
+    let version_args = adapter.version_args();
+    if !version_args.is_empty() {
+        info.version = provenance::probe_version(&found, &version_args);
+    }
+    let real = std::fs::canonicalize(&found).unwrap_or_else(|_| found.clone());
+    let sized = size_path.map_or_else(|| real.clone(), Path::to_path_buf);
+    info.binary_sha256 = provenance::sha256_file(&real).ok();
+    info.binary_size_bytes = std::fs::metadata(&sized).ok().map(|meta| meta.len());
+    if size_path.is_none() && provenance::is_script(&real) {
+        info.note = Some(
+            "the executable is a script (a version-manager shim?); its size is not the \
+             runtime's: set `size_path` or `binary` to the real file"
+                .to_owned(),
+        );
+    }
+    ResolvedRuntime {
+        adapter,
+        info,
+        path,
+    }
+}
+
+fn run_case(
+    bench: &Benchmark,
+    runtime: &ResolvedRuntime,
+    module: Option<&Path>,
+    module_sha256: Option<String>,
+    settings: RunSettings,
+    cwd: &Path,
+) -> CaseResult {
+    let mut case = CaseResult {
+        benchmark: bench.name.clone(),
+        runtime: runtime.info.name.clone(),
+        status: CaseStatus::Skipped,
+        note: None,
+        command: Vec::new(),
+        module: module.map(|path| path.display().to_string()),
+        module_sha256,
+        settings,
+        cold_start: None,
+        metrics: None,
+        runs: Vec::new(),
+    };
+    let Some(program) = runtime.path.as_ref() else {
+        case.note = runtime.info.note.clone();
+        return case;
+    };
+    let args = match runtime.adapter.command_line(&Invocation {
+        module,
+        export: bench.export.as_deref(),
+        args: &bench.args,
+    }) {
+        Ok(args) => args,
+        Err(reason) => {
+            case.note = Some(reason);
+            return case;
+        }
+    };
+    case.command = std::iter::once(program.display().to_string())
+        .chain(args.iter().cloned())
+        .collect();
+    case.status = CaseStatus::Failed;
+    if let Some(module) = module
+        && !module.is_file()
+    {
+        case.note = Some(format!("module {} not found", module.display()));
+        return case;
+    }
+
+    let limits = Limits {
+        timeout: Duration::from_millis(settings.timeout_ms),
+        sample_interval: Duration::from_millis(settings.sample_interval_ms),
+    };
+    let once = || -> std::result::Result<Measurement, String> {
+        let run = measure::run(program, &args, cwd, limits).map_err(|err| err.to_string())?;
+        verify::check(&bench.expect, &run)?;
+        Ok(run)
+    };
+
+    match once() {
+        Ok(cold) => case.cold_start = Some(record(&cold)),
+        Err(reason) => {
+            case.note = Some(format!("cold start: {reason}"));
+            return case;
+        }
+    }
+    for index in 0..settings.warmups {
+        if let Err(reason) = once() {
+            case.note = Some(format!("warm-up {}: {reason}", index + 1));
+            return case;
+        }
+    }
+    let mut runs = Vec::new();
+    for index in 0..settings.runs {
+        match once() {
+            Ok(run) => {
+                case.runs.push(record(&run));
+                runs.push(run);
+            }
+            Err(reason) => {
+                case.note = Some(format!("run {}: {reason}", index + 1));
+                return case;
+            }
+        }
+    }
+    case.metrics = metrics(&runs, bench.ops_per_run);
+    case.status = if case.metrics.is_some() {
+        CaseStatus::Ok
+    } else {
+        CaseStatus::Failed
+    };
+    case
+}
+
+fn record(run: &Measurement) -> RunRecord {
+    RunRecord {
+        wall_ns: run.wall_ns,
+        user_cpu_ns: run.user_cpu_ns,
+        sys_cpu_ns: run.sys_cpu_ns,
+        cpu_percent: run.cores_used() * PERCENT,
+        peak_rss_bytes: run.peak_rss_bytes,
+        rss_samples: run.rss_samples.len(),
+        exit_code: run.exit_code,
+        signal: run.signal,
+    }
+}
+
+/// Statistics over measured runs; `None` without runs.
+pub fn metrics(runs: &[Measurement], ops_per_run: Option<u64>) -> Option<Metrics> {
+    let column = |f: &dyn Fn(&Measurement) -> f64| runs.iter().map(f).collect::<Vec<_>>();
+    let wall = summarize(&column(&|run| run.wall_ns as f64))?;
+    let user = summarize(&column(&|run| run.user_cpu_ns as f64))?;
+    let sys = summarize(&column(&|run| run.sys_cpu_ns as f64))?;
+    let cpu_percent = summarize(&column(&|run| run.cores_used() * PERCENT))?;
+    let peak = summarize(&column(&|run| run.peak_rss_bytes as f64))?;
+    let samples: Vec<u64> = runs
+        .iter()
+        .flat_map(|run| run.rss_samples.iter().copied())
+        .collect();
+    let rss_sampled = match (samples.iter().min(), samples.iter().max()) {
+        (Some(min), Some(max)) => Some(RssSampled {
+            count: samples.len(),
+            min_bytes: *min,
+            max_bytes: *max,
+            mean_bytes: samples.iter().map(|v| *v as f64).sum::<f64>() / samples.len() as f64,
+        }),
+        _ => None,
+    };
+    let ops_per_run = ops_per_run.unwrap_or(1);
+    let throughput_per_s = if wall.mean > 0.0 {
+        ops_per_run as f64 * NANOS_PER_SEC / wall.mean
+    } else {
+        0.0
+    };
+    Some(Metrics {
+        cores_used_mean: cpu_percent.mean / PERCENT,
+        wall_ns: wall,
+        user_cpu_ns: user,
+        sys_cpu_ns: sys,
+        cpu_percent,
+        peak_rss_bytes: peak,
+        rss_sampled,
+        ops_per_run,
+        throughput_per_s,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::parse;
+    use indoc::indoc;
+
+    fn loaded(toml: &str) -> LoadedSuite {
+        let path = std::env::temp_dir().join("zbmk-runner-test.toml");
+        LoadedSuite {
+            suite: parse(&path, toml).unwrap(),
+            base_dir: std::env::temp_dir(),
+            path,
+            sha256: String::new(),
+        }
+    }
+
+    fn run(toml: &str, options: &Options) -> Report {
+        run_suite(&loaded(toml), options, &mut |_| {}).unwrap()
+    }
+
+    const ECHO_SUITE: &str = indoc! {r#"
+        name = "cli"
+        defaults = { warmups = 1, runs = 3 }
+
+        [[runtimes]]
+        name = "echo"
+        kind = "cli"
+        command = ["echo", "{args}"]
+
+        [[runtimes]]
+        name = "missing"
+        kind = "cli"
+        command = ["zbmk-definitely-missing-binary"]
+
+        [[benchmarks]]
+        name = "hello"
+        args = ["hello"]
+        ops_per_run = 2
+        expect = { stdout = "hello" }
+
+        [[benchmarks]]
+        name = "wrong"
+        args = ["bye"]
+        runtimes = ["echo"]
+        expect = { stdout = "hello" }
+    "#};
+
+    #[test]
+    fn echo_adapter_runs_verifies_and_summarizes() {
+        let report = run(ECHO_SUITE, &Options::default());
+        let case = &report.cases[0];
+        assert_eq!(
+            (case.benchmark.as_str(), case.runtime.as_str()),
+            ("hello", "echo")
+        );
+        assert_eq!(case.status, CaseStatus::Ok, "{:?}", case.note);
+        assert_eq!(case.runs.len(), 3);
+        assert!(case.cold_start.is_some());
+        let metrics = case.metrics.as_ref().unwrap();
+        assert_eq!(metrics.wall_ns.n, 3);
+        assert_eq!(metrics.ops_per_run, 2);
+        assert!(metrics.throughput_per_s > 0.0);
+    }
+
+    #[test]
+    fn missing_runtime_is_skipped_with_a_note_not_an_error() {
+        let report = run(ECHO_SUITE, &Options::default());
+        let missing = report
+            .runtimes
+            .iter()
+            .find(|r| r.name == "missing")
+            .unwrap();
+        assert_eq!(missing.status, Availability::Skipped);
+        assert!(missing.note.as_deref().unwrap().contains("not found"));
+        let case = report
+            .cases
+            .iter()
+            .find(|c| c.runtime == "missing")
+            .unwrap();
+        assert_eq!(case.status, CaseStatus::Skipped);
+    }
+
+    #[test]
+    fn wrong_output_fails_the_case_at_cold_start() {
+        let report = run(ECHO_SUITE, &Options::default());
+        let case = report
+            .cases
+            .iter()
+            .find(|c| c.benchmark == "wrong")
+            .unwrap();
+        assert_eq!(case.status, CaseStatus::Failed);
+        assert!(case.note.as_deref().unwrap().contains("stdout mismatch"));
+        assert!(case.metrics.is_none());
+        assert_eq!(report.totals.failed, 1);
+    }
+
+    #[test]
+    fn options_filter_and_override_runs() {
+        let options = Options {
+            runtimes: vec!["echo".into()],
+            benchmarks: vec!["hello".into()],
+            runs: Some(1),
+            warmups: Some(0),
+            ..Options::default()
+        };
+        let report = run(ECHO_SUITE, &options);
+        assert_eq!(report.cases.len(), 1);
+        assert_eq!(report.cases[0].runs.len(), 1);
+        assert_eq!(report.runtimes.len(), 1);
+    }
+
+    #[test]
+    fn unknown_runtime_in_options_is_an_error() {
+        let options = Options {
+            runtimes: vec!["nope".into()],
+            ..Options::default()
+        };
+        assert!(run_suite(&loaded(ECHO_SUITE), &options, &mut |_| {}).is_err());
+    }
+
+    #[test]
+    fn missing_module_fails_the_case() {
+        let suite = indoc! {r#"
+            name = "wasm"
+            [[runtimes]]
+            name = "sh-as-kwa"
+            kind = "kwa"
+            binary = "/bin/sh"
+            [[benchmarks]]
+            name = "b"
+            module = "zbmk-no-such-module.wasm"
+            export = "f"
+        "#};
+        let report = run(suite, &Options::default());
+        assert_eq!(report.cases[0].status, CaseStatus::Failed);
+        assert!(
+            report.cases[0]
+                .note
+                .as_deref()
+                .unwrap()
+                .contains("not found")
+        );
+    }
+
+    #[test]
+    fn metrics_of_no_runs_is_none() {
+        assert!(metrics(&[], None).is_none());
+    }
+}
