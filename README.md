@@ -10,10 +10,10 @@ an HTML report for people and a JSON report for agents.
 
 ```sh
 mise install            # Rust 1.100.0 (+ wasm-tools, wasmtime; both optional)
-cargo build --release
-target/release/zbmk run suites/cli.toml                 # needs only /bin/sh
-target/release/zbmk run suites/mobile.toml              # every Wasm runtime found on PATH
-target/release/zbmk run suites/server.toml --bin kwa=../kwa/cli/build/bin/macosArm64/releaseExecutable/kwa.kexe
+cargo build
+target/debug/zbmk run suites/cli.toml                 # needs only /bin/sh
+target/debug/zbmk run suites/mobile.toml              # every Wasm runtime found on PATH
+target/debug/zbmk run suites/server.toml --bin kwa=../kwa/cli/build/bin/macosArm64/releaseExecutable/kwa.kexe
 ```
 
 Reports go to `zbmk-out/<suite>-<unix-ms>.{json,html}`. The exit code is 0 when no case
@@ -195,11 +195,14 @@ pyrlyn/kwa#5; Wasmer, wasm3 and WasmEdge were not installed and are skipped):
 ```sh
 just check        # cargo fmt --check, clippy -D warnings, tests
 just schema       # regenerate schema/*.json after changing the suite or report types
-just bench mobile # release build + example suite
+just bench mobile # dev build + example suite (zbmk's own optimization does not affect results)
+just dist         # stripped LTO binary for distribution (target/dist/zbmk)
 ```
 
-A test fails when a committed schema is stale. CI (`.github/workflows/ci.yml`) runs fmt, clippy, the tests and `zbmk run suites/cli.toml` on Linux x86_64 and
-macOS arm64. Crates and tools, each with its reason: [`toolchain.md`](toolchain.md).
+What fills `target/` and how to shrink it: [`docs/TARGET_SIZE.md`](docs/TARGET_SIZE.md).
+
+A test fails when a committed schema is stale. CI (`.github/workflows/ci.yml`) runs fmt,
+clippy, the tests and `zbmk run suites/cli.toml` on Linux x86_64 and macOS arm64. Crates and tools, each with its reason: [`toolchain.md`](toolchain.md).
 
 ## Limitations (first version)
 
