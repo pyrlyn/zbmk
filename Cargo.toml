@@ -13,9 +13,6 @@ publish = false
 anyhow = "1.0.105"
 # Command-line parsing (main.rs only).
 clap = { version = "4.6.10", features = ["derive"] }
-# Validates JSON and TOML suites against the generated schema; default features off, so no
-# network resolver and no extra format checkers.
-jsonschema = { version = "0.63.2", default-features = false }
 # wait4(2): exit status, CPU time and peak RSS of a finished child in one call.
 libc = "0.2.191"
 # Generates the suite and report JSON Schemas from the Rust types.
