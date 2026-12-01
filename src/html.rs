@@ -263,30 +263,58 @@ fn emit_load_rows(out: &mut String, cases: &[&CaseResult]) {
         emit_row(out, &format!("{label_prefix}requests/s"), cases, |case| {
             load_cell(case, concurrency, |level| format!("{:.0}", level.rps))
         });
-        emit_row(out, &format!("{label_prefix}p50"), cases, |case| {
-            load_cell(case, concurrency, |level| {
-                level
-                    .latency_ns
-                    .map(|summary| duration(summary.p50))
-                    .unwrap_or_else(|| "—".to_owned())
-            })
-        });
-        emit_row(out, &format!("{label_prefix}p95"), cases, |case| {
-            load_cell(case, concurrency, |level| {
-                level
-                    .latency_ns
-                    .map(|summary| duration(summary.p95))
-                    .unwrap_or_else(|| "—".to_owned())
-            })
-        });
-        emit_row(out, &format!("{label_prefix}p99"), cases, |case| {
-            load_cell(case, concurrency, |level| {
-                level
-                    .latency_ns
-                    .map(|summary| duration(summary.p99))
-                    .unwrap_or_else(|| "—".to_owned())
-            })
-        });
+        emit_row(
+            out,
+            &format!("{label_prefix}request duration p50 (lower is better)"),
+            cases,
+            |case| {
+                load_cell(case, concurrency, |level| {
+                    level
+                        .request_duration_or_latency()
+                        .map(|summary| duration(summary.p50))
+                        .unwrap_or_else(|| "—".to_owned())
+                })
+            },
+        );
+        emit_row(
+            out,
+            &format!("{label_prefix}request duration p95"),
+            cases,
+            |case| {
+                load_cell(case, concurrency, |level| {
+                    level
+                        .request_duration_or_latency()
+                        .map(|summary| duration(summary.p95))
+                        .unwrap_or_else(|| "—".to_owned())
+                })
+            },
+        );
+        emit_row(
+            out,
+            &format!("{label_prefix}request duration p99"),
+            cases,
+            |case| {
+                load_cell(case, concurrency, |level| {
+                    level
+                        .request_duration_or_latency()
+                        .map(|summary| duration(summary.p99))
+                        .unwrap_or_else(|| "—".to_owned())
+                })
+            },
+        );
+        emit_row(
+            out,
+            &format!("{label_prefix}request duration max"),
+            cases,
+            |case| {
+                load_cell(case, concurrency, |level| {
+                    level
+                        .request_duration_or_latency()
+                        .map(|summary| duration(summary.max))
+                        .unwrap_or_else(|| "—".to_owned())
+                })
+            },
+        );
         emit_row(
             out,
             &format!("{label_prefix}TTFB p50 (lower is better)"),
@@ -465,7 +493,7 @@ mod tests {
         use std::collections::BTreeMap;
 
         let report = Report {
-            format_version: 3,
+            format_version: 4,
             suite: SuiteInfo {
                 name: "four".into(),
                 description: None,

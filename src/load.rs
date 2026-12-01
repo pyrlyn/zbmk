@@ -770,5 +770,50 @@ mod tests {
         );
         let latency = outcome.latency_ns.expect("latency");
         assert!(ttfb.p50 <= latency.p50 + 1.0, "{outcome:?}");
+        // Request duration is write-to-last-byte, so it is at least the delay
+        // before the first byte, and max is the single longest request.
+        assert!(latency.p50 >= MIN.as_nanos() as f64, "{outcome:?}");
+        assert!(latency.p95 >= latency.p50, "{outcome:?}");
+        assert!(latency.p99 >= latency.p95, "{outcome:?}");
+        assert!(latency.max >= latency.p99, "{outcome:?}");
+        assert!(
+            latency.max <= MAX.as_nanos() as f64,
+            "max {} far over the delay, {outcome:?}",
+            latency.max
+        );
+    }
+
+    #[test]
+    fn request_duration_reports_percentiles_and_max_on_a_known_delay() {
+        const DELAY: Duration = Duration::from_millis(200);
+        const MIN: Duration = Duration::from_millis(150);
+        const MAX: Duration = Duration::from_millis(800);
+        let (addr, server, stop) = spawn_delayed_server(DELAY);
+        wait_until_open(addr, Duration::from_secs(2), Duration::from_millis(5)).unwrap();
+        let outcome = run_load(&LoadSpec {
+            addr,
+            path: LOAD_PATH.to_owned(),
+            concurrency: 1,
+            duration: Duration::from_millis(400),
+            expected_status: LOAD_EXPECTED_STATUS,
+            expected_body: Some("hello".to_owned()),
+        })
+        .unwrap();
+        stop.store(true, Ordering::SeqCst);
+        let _ = server.join();
+        assert!(outcome.ok > 0, "{outcome:?}");
+        assert_eq!(outcome.failed, 0, "{outcome:?}");
+        let duration = outcome.latency_ns.expect("request duration");
+        assert!(duration.p50 >= MIN.as_nanos() as f64, "{outcome:?}");
+        assert!(duration.p95 >= duration.p50, "{outcome:?}");
+        assert!(duration.p99 >= duration.p95, "{outcome:?}");
+        assert!(duration.max >= duration.p99, "{outcome:?}");
+        assert!(
+            duration.max <= MAX.as_nanos() as f64,
+            "max {} far over the delay, {outcome:?}",
+            duration.max
+        );
+        // A single-concurrency window of a delayed server should not hide the delay in max.
+        assert!(duration.max >= DELAY.as_nanos() as f64, "{outcome:?}");
     }
 }

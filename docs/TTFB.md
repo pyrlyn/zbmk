@@ -10,7 +10,7 @@ sort the samples, then linearly interpolate between ranks, with
 `rank = (p / 100) * (n - 1)` (the default method in spreadsheets and NumPy).
 See `src/stats.rs`.
 
-Report `format_version` is 3. In JSON the field is `ttfb_ns` (nanoseconds).
+Report `format_version` is 4 (this document's TTFB fields appeared in 3). In JSON the field is `ttfb_ns` (nanoseconds).
 A `null` value means that run or window produced no first byte (empty stdout,
 or no successful HTTP request). Schema: `schema/zbmk-report.schema.json`.
 

@@ -308,13 +308,15 @@ fn print_load_summary(report: &Report) {
     }
     println!();
     println!(
-        "{:<16} {:<16} {:>5} {:>10} {:>12} {:>12} {:>12} {:>12} {:>10}",
+        "{:<16} {:<16} {:>5} {:>10} {:>12} {:>12} {:>12} {:>12} {:>12} {:>12} {:>10}",
         "benchmark",
         "runtime",
         "c",
         "rps",
-        "lat p50",
-        "lat p99",
+        "dur p50",
+        "dur p95",
+        "dur p99",
+        "dur max",
         "TTFB p50",
         "TTFB p99",
         "peak rss"
@@ -324,7 +326,7 @@ fn print_load_summary(report: &Report) {
             continue;
         };
         for (index, level) in load.levels.iter().enumerate() {
-            let lat = level.latency_ns;
+            let dur = level.request_duration_or_latency();
             let ttfb = level.ttfb_ns;
             let cold = if index == 0 {
                 load.cold_ttfb_ns
@@ -334,13 +336,15 @@ fn print_load_summary(report: &Report) {
                 String::new()
             };
             println!(
-                "{:<16} {:<16} {:>5} {:>10.0} {:>12} {:>12} {:>12} {:>12} {:>10}{}",
+                "{:<16} {:<16} {:>5} {:>10.0} {:>12} {:>12} {:>12} {:>12} {:>12} {:>12} {:>10}{}",
                 case.benchmark,
                 case.runtime,
                 level.concurrency,
                 level.rps,
-                lat.map(|s| duration(s.p50)).unwrap_or_else(|| "-".into()),
-                lat.map(|s| duration(s.p99)).unwrap_or_else(|| "-".into()),
+                dur.map(|s| duration(s.p50)).unwrap_or_else(|| "-".into()),
+                dur.map(|s| duration(s.p95)).unwrap_or_else(|| "-".into()),
+                dur.map(|s| duration(s.p99)).unwrap_or_else(|| "-".into()),
+                dur.map(|s| duration(s.max)).unwrap_or_else(|| "-".into()),
                 ttfb.map(|s| duration(s.p50)).unwrap_or_else(|| "-".into()),
                 ttfb.map(|s| duration(s.p99)).unwrap_or_else(|| "-".into()),
                 bytes(level.peak_rss_bytes as f64),

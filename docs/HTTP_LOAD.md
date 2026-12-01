@@ -16,7 +16,10 @@ During the measured window the built-in load client records:
 
 - requests completed and how many succeeded
 - requests per second (`ok` / elapsed seconds)
-- request latency p50, p95 and p99 (request write to the last response byte)
+- request duration p50, p95, p99 and max (request write to the last response
+  byte; lower is better). `max` is the single longest successful request in
+  that concurrency window. In JSON this is `request_duration_ns` (and the
+  older `latency_ns` field, which holds the same summary).
 - TTFB p50, p95 and p99 (connect or request write to the first response byte;
   lower is better)
 - peak RSS of the **server** process (sampled while the load runs)
@@ -97,3 +100,11 @@ WASI, no sockets and no `wasi:http` implementation yet; those are a later
 step in the improvement plan. The HTTP case therefore does not invent a
 host shim: the kwa columns stay in the table as `unavailable` (`needs WASI
 (step 5)`). kwa AOT stays `pending (T17)`.
+
+## Percentiles
+
+p50, p95 and p99 of request duration and TTFB use zbmk's usual method: the
+samples are sorted, then the value is linearly interpolated between ranks
+with `rank = (p / 100) * (n - 1)` (the default in spreadsheets and NumPy).
+`max` is the largest sample, not a percentile. See `src/stats.rs` and
+[`docs/TTFB.md`](TTFB.md).

@@ -703,6 +703,7 @@ fn run_http_case(
                     failed: outcome.failed,
                     rps: outcome.rps,
                     latency_ns: outcome.latency_ns,
+                    request_duration_ns: outcome.latency_ns,
                     ttfb_ns: outcome.ttfb_ns,
                     peak_rss_bytes: if window_peak > 0 {
                         window_peak
