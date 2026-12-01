@@ -169,18 +169,41 @@ fn benchmark_table(out: &mut String, report: &Report, name: &str, cases: &[&Case
     if has_load {
         emit_load_rows(out, cases);
     } else {
-        emit_row(out, "Median", cases, |case| {
+        emit_row(out, "Median wall", cases, |case| {
             metric_cell(case, |m| duration(m.wall_ns.p50))
         });
-        emit_row(out, "p95", cases, |case| {
+        emit_row(out, "p95 wall", cases, |case| {
             metric_cell(case, |m| duration(m.wall_ns.p95))
+        });
+        emit_row(out, "TTFB p50 (lower is better)", cases, |case| {
+            metric_cell(case, |m| match &m.ttfb_ns {
+                Some(summary) => duration(summary.p50),
+                None => "—".to_owned(),
+            })
+        });
+        emit_row(out, "TTFB p95", cases, |case| {
+            metric_cell(case, |m| match &m.ttfb_ns {
+                Some(summary) => duration(summary.p95),
+                None => "—".to_owned(),
+            })
+        });
+        emit_row(out, "TTFB p99", cases, |case| {
+            metric_cell(case, |m| match &m.ttfb_ns {
+                Some(summary) => duration(summary.p99),
+                None => "—".to_owned(),
+            })
         });
         emit_row(out, "Peak RSS", cases, |case| {
             metric_cell(case, |m| bytes(m.peak_rss_bytes.max))
         });
-        emit_row(out, "Cold start", cases, |case| {
+        emit_row(out, "Cold start (wall)", cases, |case| {
             case.cold_start
                 .map_or_else(|| note_or_dash(case), |run| duration(run.wall_ns as f64))
+        });
+        emit_row(out, "Cold TTFB (lower is better)", cases, |case| {
+            case.cold_start
+                .and_then(|run| run.ttfb_ns)
+                .map_or_else(|| note_or_dash(case), |ns| duration(ns as f64))
         });
     }
     out.push_str("</table>");
@@ -264,12 +287,47 @@ fn emit_load_rows(out: &mut String, cases: &[&CaseResult]) {
                     .unwrap_or_else(|| "—".to_owned())
             })
         });
+        emit_row(
+            out,
+            &format!("{label_prefix}TTFB p50 (lower is better)"),
+            cases,
+            |case| {
+                load_cell(case, concurrency, |level| {
+                    level
+                        .ttfb_ns
+                        .map(|summary| duration(summary.p50))
+                        .unwrap_or_else(|| "—".to_owned())
+                })
+            },
+        );
+        emit_row(out, &format!("{label_prefix}TTFB p95"), cases, |case| {
+            load_cell(case, concurrency, |level| {
+                level
+                    .ttfb_ns
+                    .map(|summary| duration(summary.p95))
+                    .unwrap_or_else(|| "—".to_owned())
+            })
+        });
+        emit_row(out, &format!("{label_prefix}TTFB p99"), cases, |case| {
+            load_cell(case, concurrency, |level| {
+                level
+                    .ttfb_ns
+                    .map(|summary| duration(summary.p99))
+                    .unwrap_or_else(|| "—".to_owned())
+            })
+        });
         emit_row(out, &format!("{label_prefix}peak RSS"), cases, |case| {
             load_cell(case, concurrency, |level| {
                 bytes(level.peak_rss_bytes as f64)
             })
         });
     }
+    emit_row(out, "Cold TTFB (lower is better)", cases, |case| {
+        case.load
+            .as_ref()
+            .and_then(|load| load.cold_ttfb_ns)
+            .map_or_else(|| note_or_dash(case), |ns| duration(ns as f64))
+    });
 }
 
 fn load_cell(
@@ -407,7 +465,7 @@ mod tests {
         use std::collections::BTreeMap;
 
         let report = Report {
-            format_version: 2,
+            format_version: 3,
             suite: SuiteInfo {
                 name: "four".into(),
                 description: None,

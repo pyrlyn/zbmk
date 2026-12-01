@@ -233,7 +233,7 @@ fn print_event(event: &Event<'_>) {
 fn print_summary(report: &Report) {
     println!();
     println!(
-        "{:<16} {:<10} {:>7} {:>12} {:>12} {:>12} {:>12} {:>6} {:>10} {:>12}",
+        "{:<16} {:<10} {:>7} {:>12} {:>12} {:>12} {:>12} {:>10} {:>12} {:>12}",
         "benchmark",
         "runtime",
         "status",
@@ -241,9 +241,9 @@ fn print_summary(report: &Report) {
         "p50",
         "p99",
         "throughput",
-        "cpu%",
         "peak rss",
-        "cold start"
+        "cold start",
+        "cold TTFB"
     );
     for case in &report.cases {
         let status = match case.status {
@@ -255,20 +255,37 @@ fn print_summary(report: &Report) {
         let cold = case
             .cold_start
             .map_or_else(|| "-".to_owned(), |run| duration(run.wall_ns as f64));
+        let cold_ttfb = case
+            .cold_start
+            .and_then(|run| run.ttfb_ns)
+            .map_or_else(|| "-".to_owned(), |ns| duration(ns as f64));
         match &case.metrics {
-            Some(m) => println!(
-                "{:<16} {:<10} {:>7} {:>12} {:>12} {:>12} {:>12} {:>6.0} {:>10} {:>12}",
-                case.benchmark,
-                case.runtime,
-                status,
-                duration(m.wall_ns.mean),
-                duration(m.wall_ns.p50),
-                duration(m.wall_ns.p99),
-                rate(m.throughput_per_s),
-                m.cpu_percent.mean,
-                bytes(m.peak_rss_bytes.max),
-                cold
-            ),
+            Some(m) => {
+                let ttfb = m
+                    .ttfb_ns
+                    .map(|summary| duration(summary.p50))
+                    .unwrap_or_else(|| "-".to_owned());
+                println!(
+                    "{:<16} {:<10} {:>7} {:>12} {:>12} {:>12} {:>12} {:>10} {:>12} {:>12}  TTFB p50 {}",
+                    case.benchmark,
+                    case.runtime,
+                    status,
+                    duration(m.wall_ns.mean),
+                    duration(m.wall_ns.p50),
+                    duration(m.wall_ns.p99),
+                    rate(m.throughput_per_s),
+                    bytes(m.peak_rss_bytes.max),
+                    cold,
+                    cold_ttfb,
+                    ttfb
+                );
+            }
+            None if case.load.is_some() => {
+                println!(
+                    "{:<16} {:<10} {:>7} (see load table)",
+                    case.benchmark, case.runtime, status
+                );
+            }
             None => println!(
                 "{:<16} {:<10} {:>7} {}",
                 case.benchmark,
@@ -278,8 +295,57 @@ fn print_summary(report: &Report) {
             ),
         }
     }
+    print_load_summary(report);
     println!(
         "\n{} ok, {} failed, {} pending, {} unavailable",
         report.totals.ok, report.totals.failed, report.totals.pending, report.totals.unavailable
     );
+}
+
+fn print_load_summary(report: &Report) {
+    if !report.cases.iter().any(|case| case.load.is_some()) {
+        return;
+    }
+    println!();
+    println!(
+        "{:<16} {:<16} {:>5} {:>10} {:>12} {:>12} {:>12} {:>12} {:>10}",
+        "benchmark",
+        "runtime",
+        "c",
+        "rps",
+        "lat p50",
+        "lat p99",
+        "TTFB p50",
+        "TTFB p99",
+        "peak rss"
+    );
+    for case in &report.cases {
+        let Some(load) = &case.load else {
+            continue;
+        };
+        for (index, level) in load.levels.iter().enumerate() {
+            let lat = level.latency_ns;
+            let ttfb = level.ttfb_ns;
+            let cold = if index == 0 {
+                load.cold_ttfb_ns
+                    .map(|ns| format!("  cold TTFB {}", duration(ns as f64)))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            println!(
+                "{:<16} {:<16} {:>5} {:>10.0} {:>12} {:>12} {:>12} {:>12} {:>10}{}",
+                case.benchmark,
+                case.runtime,
+                level.concurrency,
+                level.rps,
+                lat.map(|s| duration(s.p50)).unwrap_or_else(|| "-".into()),
+                lat.map(|s| duration(s.p99)).unwrap_or_else(|| "-".into()),
+                ttfb.map(|s| duration(s.p50)).unwrap_or_else(|| "-".into()),
+                ttfb.map(|s| duration(s.p99)).unwrap_or_else(|| "-".into()),
+                bytes(level.peak_rss_bytes as f64),
+                cold
+            );
+        }
+    }
 }

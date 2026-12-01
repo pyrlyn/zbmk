@@ -39,7 +39,8 @@ runs, then `runs` measured runs. Each run is a fresh process.
 | CPU | User and system time from `wait4`'s `rusage`. `cpu_percent` = (user + sys) / wall × 100; `cores_used` is the same as a fraction (above 1 for multi-threaded runtimes). |
 | Peak RSS (OS) | `ru_maxrss` from `wait4` (bytes on macOS, KiB × 1024 on Linux). Reliable even for runs too short to sample. |
 | Sampled RSS | A sampler thread reads the child's RSS (`sysinfo`) every `sample_interval_ms`; the report has min / max / mean over all samples of the measured runs. |
-| Cold start | Wall time of the first run: process start to result, nothing warm. |
+| Cold start | Wall time of the first run: process start to exit, nothing warm. |
+| TTFB | Time to first response, lower is better. For invoke cases: spawn to the first stdout byte (cold TTFB is that interval on the cold-start run, distinct from cold-start wall time). For HTTP: connect or request write to the first response byte; `cold_ttfb_ns` is the first request before warm-up. See [`docs/TTFB.md`](docs/TTFB.md). |
 | Statistics | Per metric over the measured runs: n, min, max, mean, sample stddev, p50, p95, p99 (linear interpolation between ranks). |
 | Throughput | `ops_per_run` / mean wall seconds (runs per second when `ops_per_run` is unset). |
 | Binary size | Size of the runtime executable after resolving symlinks, or of `size_path`. A script (a version-manager shim) is flagged in the report. |
@@ -141,7 +142,7 @@ expect = { stdout = "75025", mode = "last_token" }
 
 An agent writes JSON, runs `zbmk validate`, then `zbmk run --quiet --format json` and reads
 the report, whose layout is described by
-[`schema/zbmk-report.schema.json`](schema/zbmk-report.schema.json) (`format_version` 2).
+[`schema/zbmk-report.schema.json`](schema/zbmk-report.schema.json) (`format_version` 3).
 
 ### Any CLI
 

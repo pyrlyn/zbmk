@@ -56,6 +56,9 @@ pub struct LoadOutcome {
     pub failed: u64,
     pub rps: f64,
     pub latency_ns: Option<Summary>,
+    /// Time to first response byte (connect or write start to first byte).
+    /// Lower is better.
+    pub ttfb_ns: Option<Summary>,
 }
 
 /// Picks a free TCP port on 127.0.0.1. The port is released before this returns, so a
@@ -139,6 +142,7 @@ pub fn run_load(spec: &LoadSpec) -> Result<LoadOutcome, String> {
         failed: acc.failed,
         rps,
         latency_ns: stats::summarize(&acc.latencies_ns),
+        ttfb_ns: stats::summarize(&acc.ttfbs_ns),
     })
 }
 
@@ -150,11 +154,49 @@ pub fn warmup(spec: &LoadSpec, duration: Duration) -> Result<(), String> {
     Ok(())
 }
 
+/// One request on a fresh connection, after the server is accepting TCP.
+/// Returns TTFB in nanoseconds: connect start to the first response byte.
+/// Lower is better. Used as the case's cold first-request TTFB, before warm-up.
+pub fn cold_ttfb(spec: &LoadSpec) -> Result<u64, String> {
+    let start = Instant::now();
+    let mut stream = connect(&spec.addr)
+        .ok_or_else(|| format!("could not connect to {} for cold TTFB", spec.addr))?;
+    let timing = one_request(&mut stream, spec, start)?;
+    Ok(timing.ttfb_ns)
+}
+
+/// Timings of one successful HTTP request.
+struct RequestTiming {
+    /// Connect or write start to the first response byte.
+    ttfb_ns: u64,
+    /// Write start to the last byte of the response (does not include connect).
+    duration_ns: u64,
+}
+
+/// A `Read` adapter that records when the first byte arrives, relative to `start`.
+struct FirstByte<R> {
+    inner: R,
+    start: Instant,
+    first_byte_ns: Option<u64>,
+}
+
+impl<R: Read> Read for FirstByte<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n > 0 && self.first_byte_ns.is_none() {
+            self.first_byte_ns =
+                Some(u64::try_from(self.start.elapsed().as_nanos()).unwrap_or(u64::MAX));
+        }
+        Ok(n)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 struct WorkerAccum {
     ok: u64,
     failed: u64,
     latencies_ns: Vec<f64>,
+    ttfbs_ns: Vec<f64>,
 }
 
 fn worker(
@@ -169,6 +211,8 @@ fn worker(
     }
     let mut local = WorkerAccum::default();
     while !stop.load(Ordering::Relaxed) {
+        // TTFB clock: connect start when we must open a socket, otherwise request write start.
+        let ttfb_start = Instant::now();
         if stream.is_none() {
             stream = connect(&spec.addr);
         }
@@ -176,12 +220,11 @@ fn worker(
             local.failed += 1;
             continue;
         };
-        let started = Instant::now();
-        match one_request(active, &spec) {
-            Ok(()) => {
-                let nanos = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        match one_request(active, &spec, ttfb_start) {
+            Ok(timing) => {
                 local.ok += 1;
-                local.latencies_ns.push(nanos as f64);
+                local.latencies_ns.push(timing.duration_ns as f64);
+                local.ttfbs_ns.push(timing.ttfb_ns as f64);
             }
             Err(_) => {
                 local.failed += 1;
@@ -194,6 +237,7 @@ fn worker(
         acc.ok += local.ok;
         acc.failed += local.failed;
         acc.latencies_ns.extend(local.latencies_ns);
+        acc.ttfbs_ns.extend(local.ttfbs_ns);
     }
 }
 
@@ -204,7 +248,11 @@ fn connect(addr: &SocketAddr) -> Option<TcpStream> {
     Some(stream)
 }
 
-fn one_request(stream: &mut TcpStream, spec: &LoadSpec) -> Result<(), String> {
+fn one_request(
+    stream: &mut TcpStream,
+    spec: &LoadSpec,
+    ttfb_start: Instant,
+) -> Result<RequestTiming, String> {
     let host = match spec.addr {
         SocketAddr::V4(addr) => format!("{}:{}", addr.ip(), addr.port()),
         SocketAddr::V6(addr) => format!("[{}]:{}", addr.ip(), addr.port()),
@@ -213,11 +261,21 @@ fn one_request(stream: &mut TcpStream, spec: &LoadSpec) -> Result<(), String> {
         "GET {} {HTTP_VERSION}\r\nHost: {host}\r\nConnection: keep-alive\r\n\r\n",
         spec.path
     );
+    let write_start = Instant::now();
     stream
         .write_all(request.as_bytes())
         .map_err(|err| err.to_string())?;
     stream.flush().map_err(|err| err.to_string())?;
-    let (status, body) = read_response(stream)?;
+    let mut probe = FirstByte {
+        inner: stream,
+        start: ttfb_start,
+        first_byte_ns: None,
+    };
+    let (status, body) = read_response(&mut probe)?;
+    let ttfb_ns = probe
+        .first_byte_ns
+        .ok_or_else(|| "server closed the connection without sending a byte".to_owned())?;
+    let duration_ns = u64::try_from(write_start.elapsed().as_nanos()).unwrap_or(u64::MAX);
     if status != spec.expected_status {
         return Err(format!(
             "status {status}, expected {}",
@@ -229,7 +287,10 @@ fn one_request(stream: &mut TcpStream, spec: &LoadSpec) -> Result<(), String> {
     {
         return Err("response body did not contain the expected text".to_owned());
     }
-    Ok(())
+    Ok(RequestTiming {
+        ttfb_ns,
+        duration_ns,
+    })
 }
 
 fn read_response<R: Read>(stream: &mut R) -> Result<(u16, String), String> {
@@ -461,15 +522,17 @@ mod tests {
     fn load_against_a_local_server_reports_requests_and_latency() {
         let (addr, server, stop) = spawn_hello_server();
         wait_until_open(addr, Duration::from_secs(2), Duration::from_millis(5)).unwrap();
-        let outcome = run_load(&LoadSpec {
+        let spec = LoadSpec {
             addr,
             path: LOAD_PATH.to_owned(),
             concurrency: TEST_CONCURRENCY,
             duration: TEST_DURATION,
             expected_status: LOAD_EXPECTED_STATUS,
             expected_body: Some("hello".to_owned()),
-        })
-        .unwrap();
+        };
+        let cold = cold_ttfb(&spec).unwrap();
+        assert!(cold > 0);
+        let outcome = run_load(&spec).unwrap();
         stop.store(true, Ordering::SeqCst);
         let _ = server.join();
         assert!(outcome.ok > 0, "{outcome:?}");
@@ -478,6 +541,12 @@ mod tests {
         assert!(latency.p50 > 0.0);
         assert!(latency.p95 >= latency.p50);
         assert!(latency.p99 >= latency.p95);
+        let ttfb = outcome.ttfb_ns.expect("ttfb");
+        assert!(ttfb.p50 > 0.0, "{outcome:?}");
+        assert!(ttfb.p95 >= ttfb.p50);
+        assert!(ttfb.p99 >= ttfb.p95);
+        // TTFB ends at the first byte, so it is at most the full request duration.
+        assert!(ttfb.p50 <= latency.p50 + 1.0, "{outcome:?}");
         assert!(outcome.rps > 0.0);
     }
 
@@ -611,5 +680,95 @@ mod tests {
         assert!(outcome.ok > 0, "{outcome:?}");
         assert_eq!(outcome.failed, 0, "{outcome:?}");
         assert!(outcome.rps > 0.0);
+    }
+    fn serve_delayed_first_byte(mut stream: TcpStream, delay: Duration) {
+        let mut incoming = [0u8; 1024];
+        loop {
+            match stream.read(&mut incoming) {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {
+                    thread::sleep(delay);
+                    let body = BODY.as_bytes();
+                    let response = format!(
+                        "{HTTP_VERSION} 200 OK\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+                        body.len()
+                    );
+                    if stream.write_all(response.as_bytes()).is_err() {
+                        return;
+                    }
+                    if stream.write_all(body).is_err() {
+                        return;
+                    }
+                    let _ = stream.flush();
+                }
+            }
+        }
+    }
+
+    fn spawn_delayed_server(delay: Duration) -> (SocketAddr, JoinHandle<()>, Arc<AtomicBool>) {
+        let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        listener.set_nonblocking(true).unwrap();
+        let handle = thread::spawn(move || {
+            while !flag.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        thread::spawn(move || serve_delayed_first_byte(stream, delay));
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, handle, stop)
+    }
+
+    #[test]
+    fn ttfb_tracks_a_known_delay_before_the_first_response_byte() {
+        const DELAY: Duration = Duration::from_millis(200);
+        const MIN: Duration = Duration::from_millis(150);
+        const MAX: Duration = Duration::from_millis(800);
+        let (addr, server, stop) = spawn_delayed_server(DELAY);
+        wait_until_open(addr, Duration::from_secs(2), Duration::from_millis(5)).unwrap();
+        let spec = LoadSpec {
+            addr,
+            path: LOAD_PATH.to_owned(),
+            concurrency: 1,
+            duration: Duration::from_millis(400),
+            expected_status: LOAD_EXPECTED_STATUS,
+            expected_body: Some("hello".to_owned()),
+        };
+        let cold = cold_ttfb(&spec).unwrap();
+        assert!(
+            cold >= u64::try_from(MIN.as_nanos()).unwrap(),
+            "cold TTFB {cold} ns shorter than the delay"
+        );
+        assert!(
+            cold <= u64::try_from(MAX.as_nanos()).unwrap(),
+            "cold TTFB {cold} ns far longer than the delay"
+        );
+        let outcome = run_load(&spec).unwrap();
+        stop.store(true, Ordering::SeqCst);
+        let _ = server.join();
+        assert!(outcome.ok > 0, "{outcome:?}");
+        assert_eq!(outcome.failed, 0, "{outcome:?}");
+        let ttfb = outcome.ttfb_ns.expect("ttfb");
+        assert!(
+            ttfb.p50 >= MIN.as_nanos() as f64,
+            "ttfb p50 {} shorter than the delay, {outcome:?}",
+            ttfb.p50
+        );
+        assert!(
+            ttfb.p50 <= MAX.as_nanos() as f64,
+            "ttfb p50 {} far longer than the delay, {outcome:?}",
+            ttfb.p50
+        );
+        let latency = outcome.latency_ns.expect("latency");
+        assert!(ttfb.p50 <= latency.p50 + 1.0, "{outcome:?}");
     }
 }

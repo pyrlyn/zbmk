@@ -16,8 +16,14 @@ During the measured window the built-in load client records:
 
 - requests completed and how many succeeded
 - requests per second (`ok` / elapsed seconds)
-- request latency p50, p95 and p99
+- request latency p50, p95 and p99 (request write to the last response byte)
+- TTFB p50, p95 and p99 (connect or request write to the first response byte;
+  lower is better)
 - peak RSS of the **server** process (sampled while the load runs)
+
+Before warm-up, zbmk issues one request on a fresh connection and records
+`cold_ttfb_ns`: connect start to the first response byte. See
+[`docs/TTFB.md`](TTFB.md).
 
 The engine columns are always present. A config that cannot serve is
 marked `pending` or `unavailable` with a reason, never silently omitted.

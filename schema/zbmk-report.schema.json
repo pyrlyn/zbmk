@@ -242,7 +242,7 @@
               "type": "null"
             }
           ],
-          "description": "Request latency; `null` when no request succeeded."
+          "description": "Full request duration (write of the request to the last byte of the\nresponse) over successful requests in the measured window. Lower is better.\n`null` when no request succeeded."
         },
         "ok": {
           "format": "uint64",
@@ -263,6 +263,17 @@
         "rps": {
           "format": "double",
           "type": "number"
+        },
+        "ttfb_ns": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Summary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Time to first response byte, from connect start (new connection) or request\nwrite start (keep-alive), over successful requests in the measured window.\nLower is better. `null` when no request succeeded."
         }
       },
       "required": [
@@ -279,6 +290,15 @@
     "LoadResult": {
       "description": "Sustained HTTP load against one runtime.",
       "properties": {
+        "cold_ttfb_ns": {
+          "description": "Time to first byte of the first HTTP request after the server was accepting\nconnections, including that request's TCP connect. Measured once, before\nwarm-up. Lower is better. `null` when the cold request could not be made.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "levels": {
           "description": "One entry per concurrency level, in suite order.",
           "items": {
@@ -336,6 +356,17 @@
           "description": "`ops_per_run` / mean wall seconds.",
           "format": "double",
           "type": "number"
+        },
+        "ttfb_ns": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Summary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Time to first stdout byte over measured runs that produced stdout.\nLower is better. Distinct from `wall_ns` (spawn to exit). `null` when no\nmeasured run wrote to stdout."
         },
         "user_cpu_ns": {
           "$ref": "#/$defs/Summary"
@@ -440,6 +471,15 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "ttfb_ns": {
+          "description": "Nanoseconds from process spawn to the first stdout byte. Lower is better.\n`null` when this run wrote nothing to stdout.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "user_cpu_ns": {
           "format": "uint64",
