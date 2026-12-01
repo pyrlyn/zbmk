@@ -495,6 +495,7 @@ fn record(run: &Measurement) -> RunRecord {
         rss_samples: run.rss_samples.len(),
         exit_code: run.exit_code,
         signal: run.signal,
+        ttfb_ns: run.ttfb_ns,
     }
 }
 
@@ -654,6 +655,23 @@ fn run_http_case(
         load_settings.path.clone()
     };
     let url = format!("http://{addr}{path}");
+    let cold_spec = LoadSpec {
+        addr: socket,
+        path: path.clone(),
+        concurrency: 1,
+        duration: Duration::from_millis(load_settings.duration_ms),
+        expected_status: load_settings.expected_status,
+        expected_body: load_settings.expected_body.clone(),
+    };
+    let cold_ttfb_ns = match load::cold_ttfb(&cold_spec) {
+        Ok(ns) => Some(ns),
+        Err(reason) => {
+            let _ = child.stop();
+            case.status = CaseStatus::Failed;
+            case.note = Some(format!("cold TTFB request: {reason}"));
+            return case;
+        }
+    };
     let mut levels = Vec::new();
     let warmup = Duration::from_millis(LOAD_WARMUP_MS);
     for &concurrency in load_settings.levels() {
@@ -685,6 +703,7 @@ fn run_http_case(
                     failed: outcome.failed,
                     rps: outcome.rps,
                     latency_ns: outcome.latency_ns,
+                    ttfb_ns: outcome.ttfb_ns,
                     peak_rss_bytes: if window_peak > 0 {
                         window_peak
                     } else {
@@ -713,7 +732,11 @@ fn run_http_case(
         case.note = Some(format!("HTTP guest timed out: {}", stopped.stderr.trim()));
         return case;
     }
-    case.load = Some(LoadResult { url, levels });
+    case.load = Some(LoadResult {
+        url,
+        cold_ttfb_ns,
+        levels,
+    });
     case.status = CaseStatus::Ok;
     case
 }
@@ -745,6 +768,10 @@ pub fn metrics(runs: &[Measurement], ops_per_run: Option<u64>) -> Option<Metrics
     } else {
         0.0
     };
+    let ttfb_values: Vec<f64> = runs
+        .iter()
+        .filter_map(|run| run.ttfb_ns.map(|ns| ns as f64))
+        .collect();
     Some(Metrics {
         cores_used_mean: cpu_percent.mean / PERCENT,
         wall_ns: wall,
@@ -755,6 +782,7 @@ pub fn metrics(runs: &[Measurement], ops_per_run: Option<u64>) -> Option<Metrics
         rss_sampled,
         ops_per_run,
         throughput_per_s,
+        ttfb_ns: summarize(&ttfb_values),
     })
 }
 

@@ -55,6 +55,9 @@ pub struct Measurement {
     pub timed_out: bool,
     pub stdout: String,
     pub stderr: String,
+    /// Nanoseconds from just before `spawn` to the first byte on stdout.
+    /// `None` when the child wrote nothing to stdout. Lower is better.
+    pub ttfb_ns: Option<u64>,
 }
 
 impl Measurement {
@@ -97,8 +100,8 @@ pub fn run(program: &Path, args: &[String], cwd: &Path, limits: Limits) -> Resul
         program: program_name.clone(),
         source: std::io::Error::other("process id out of range"),
     })?;
-    let stdout = spawn_reader(child.stdout.take());
-    let stderr = spawn_reader(child.stderr.take());
+    let stdout = spawn_reader(child.stdout.take(), start);
+    let stderr = spawn_reader(child.stderr.take(), start);
     let finished = Arc::new(AtomicBool::new(false));
     let timed_out = Arc::new(AtomicBool::new(false));
     let sampler = spawn_sampler(
@@ -115,6 +118,9 @@ pub fn run(program: &Path, args: &[String], cwd: &Path, limits: Limits) -> Resul
     let rss_samples = sampler.join().unwrap_or_default();
     let stdout = stdout.join().unwrap_or_default();
     let stderr = stderr.join().unwrap_or_default();
+    let ttfb_ns = stdout.first_byte_ns;
+    let stdout = stdout.text;
+    let stderr = stderr.text;
     let (status, usage) = waited.map_err(|source| Error::Wait {
         program: program_name,
         source,
@@ -132,6 +138,7 @@ pub fn run(program: &Path, args: &[String], cwd: &Path, limits: Limits) -> Resul
         timed_out: timed_out.load(Ordering::SeqCst),
         stdout,
         stderr,
+        ttfb_ns,
     })
 }
 
@@ -169,14 +176,42 @@ fn timeval_ns(tv: libc::timeval) -> u64 {
     secs * NANOS_PER_SEC + micros * NANOS_PER_MICRO
 }
 
-fn spawn_reader<R: Read + Send + 'static>(source: Option<R>) -> JoinHandle<String> {
+/// Captured pipe output, plus the time of the first byte when any arrived.
+#[derive(Debug, Clone, Default)]
+struct CapturedOutput {
+    text: String,
+    /// Nanoseconds from the run's start instant to the first byte, if any.
+    first_byte_ns: Option<u64>,
+}
+
+fn spawn_reader<R: Read + Send + 'static>(
+    source: Option<R>,
+    start: Instant,
+) -> JoinHandle<CapturedOutput> {
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
+        let mut first_byte_ns = None;
         if let Some(mut source) = source {
-            // A read error leaves what was read so far; the exit status still decides.
-            let _ = source.read_to_end(&mut bytes);
+            let mut chunk = [0u8; 8192];
+            loop {
+                // A read error leaves what was read so far; the exit status still decides.
+                match source.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if first_byte_ns.is_none() {
+                            first_byte_ns =
+                                Some(u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX));
+                        }
+                        bytes.extend_from_slice(&chunk[..n]);
+                    }
+                    Err(_) => break,
+                }
+            }
         }
-        String::from_utf8_lossy(&bytes).into_owned()
+        CapturedOutput {
+            text: String::from_utf8_lossy(&bytes).into_owned(),
+            first_byte_ns,
+        }
     })
 }
 
@@ -223,8 +258,8 @@ pub struct RunningChild {
     max_rss: Arc<AtomicU64>,
     samples: Arc<Mutex<Vec<u64>>>,
     sampler: Option<JoinHandle<()>>,
-    stdout: Option<JoinHandle<String>>,
-    stderr: Option<JoinHandle<String>>,
+    stdout: Option<JoinHandle<CapturedOutput>>,
+    stderr: Option<JoinHandle<CapturedOutput>>,
 }
 
 /// Resource use of a [`RunningChild`] after it has been stopped.
@@ -240,6 +275,8 @@ pub struct StoppedChild {
     pub timed_out: bool,
     pub stdout: String,
     pub stderr: String,
+    /// Nanoseconds from spawn to the first stdout byte; `None` when stdout was empty.
+    pub ttfb_ns: Option<u64>,
 }
 
 impl RunningChild {
@@ -296,8 +333,8 @@ impl RunningChild {
             max_rss,
             samples,
             sampler: Some(sampler),
-            stdout: Some(spawn_reader(child.stdout.take())),
-            stderr: Some(spawn_reader(child.stderr.take())),
+            stdout: Some(spawn_reader(child.stdout.take(), start)),
+            stderr: Some(spawn_reader(child.stderr.take(), start)),
         })
     }
 
@@ -367,6 +404,9 @@ impl RunningChild {
             .take()
             .and_then(|handle| handle.join().ok())
             .unwrap_or_default();
+        let ttfb_ns = stdout.first_byte_ns;
+        let stdout = stdout.text;
+        let stderr = stderr.text;
         let (status, usage) = waited.map_err(|source| Error::Wait {
             program: self.program.clone(),
             source,
@@ -389,6 +429,7 @@ impl RunningChild {
             timed_out: self.timed_out.load(Ordering::SeqCst),
             stdout,
             stderr,
+            ttfb_ns,
         })
     }
 }
@@ -497,6 +538,49 @@ mod tests {
         assert_eq!(m.stdout, "out\n");
         assert_eq!(m.stderr, "err\n");
         assert_eq!(m.exit_code, Some(3));
+        assert!(m.ttfb_ns.is_some(), "{m:?}");
+        assert!(m.ttfb_ns.unwrap() <= m.wall_ns, "{m:?}");
+    }
+
+    #[test]
+    fn ttfb_is_none_when_stdout_is_empty() {
+        let m = run(Path::new("true"), &[], Path::new("."), limits(TEST_TIMEOUT)).unwrap();
+        assert_eq!(m.stdout, "");
+        assert_eq!(m.ttfb_ns, None);
+    }
+
+    /// A child that sleeps before writing: TTFB is the wait until the first stdout byte,
+    /// and is distinct from total wall time.
+    #[test]
+    fn ttfb_measures_the_delay_until_the_first_stdout_byte() {
+        const DELAY_MS: u64 = 200;
+        const MIN_MS: u64 = 150;
+        const MAX_MS: u64 = 800;
+        let m = sh("sleep 0.2; printf x", TEST_TIMEOUT);
+        assert_eq!(m.stdout, "x");
+        let ttfb = m.ttfb_ns.expect("first stdout byte");
+        assert!(
+            ttfb >= Duration::from_millis(MIN_MS).as_nanos() as u64,
+            "ttfb {ttfb} ns was shorter than the {DELAY_MS} ms sleep, {m:?}"
+        );
+        assert!(
+            ttfb <= Duration::from_millis(MAX_MS).as_nanos() as u64,
+            "ttfb {ttfb} ns was far longer than the {DELAY_MS} ms sleep, {m:?}"
+        );
+        assert!(ttfb <= m.wall_ns, "{m:?}");
+    }
+
+    #[test]
+    fn ttfb_does_not_start_on_stderr() {
+        const MIN_MS: u64 = 150;
+        let m = sh("printf err >&2; sleep 0.2; printf out", TEST_TIMEOUT);
+        assert_eq!(m.stdout, "out");
+        assert!(m.stderr.contains("err"), "{m:?}");
+        let ttfb = m.ttfb_ns.expect("first stdout byte");
+        assert!(
+            ttfb >= Duration::from_millis(MIN_MS).as_nanos() as u64,
+            "ttfb should follow the stdout delay, not stderr, {m:?}"
+        );
     }
 
     #[test]

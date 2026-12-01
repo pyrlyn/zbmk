@@ -12,7 +12,7 @@ use crate::provenance::{BuildInfo, HostInfo};
 use crate::stats::Summary;
 
 /// Version of the report layout; bumped on an incompatible change.
-pub const REPORT_FORMAT_VERSION: u32 = 2;
+pub const REPORT_FORMAT_VERSION: u32 = 3;
 /// `$id` written into the generated report schema.
 pub const REPORT_SCHEMA_ID: &str =
     "https://raw.githubusercontent.com/pyrlyn/zbmk/main/schema/zbmk-report.schema.json";
@@ -132,6 +132,10 @@ pub struct CaseResult {
 pub struct LoadResult {
     /// URL that was requested, for example `http://127.0.0.1:8080/`.
     pub url: String,
+    /// Time to first byte of the first HTTP request after the server was accepting
+    /// connections, including that request's TCP connect. Measured once, before
+    /// warm-up. Lower is better. `null` when the cold request could not be made.
+    pub cold_ttfb_ns: Option<u64>,
     /// One entry per concurrency level, in suite order.
     pub levels: Vec<LoadLevel>,
 }
@@ -146,8 +150,14 @@ pub struct LoadLevel {
     pub ok: u64,
     pub failed: u64,
     pub rps: f64,
-    /// Request latency; `null` when no request succeeded.
+    /// Full request duration (write of the request to the last byte of the
+    /// response) over successful requests in the measured window. Lower is better.
+    /// `null` when no request succeeded.
     pub latency_ns: Option<crate::stats::Summary>,
+    /// Time to first response byte, from connect start (new connection) or request
+    /// write start (keep-alive), over successful requests in the measured window.
+    /// Lower is better. `null` when no request succeeded.
+    pub ttfb_ns: Option<crate::stats::Summary>,
     /// Peak RSS of the server process during this level, in bytes.
     pub peak_rss_bytes: u64,
 }
@@ -165,6 +175,9 @@ pub struct RunRecord {
     pub rss_samples: usize,
     pub exit_code: Option<i32>,
     pub signal: Option<i32>,
+    /// Nanoseconds from process spawn to the first stdout byte. Lower is better.
+    /// `null` when this run wrote nothing to stdout.
+    pub ttfb_ns: Option<u64>,
 }
 
 /// Statistics over the measured runs of a case.
@@ -185,6 +198,10 @@ pub struct Metrics {
     pub ops_per_run: u64,
     /// `ops_per_run` / mean wall seconds.
     pub throughput_per_s: f64,
+    /// Time to first stdout byte over measured runs that produced stdout.
+    /// Lower is better. Distinct from `wall_ns` (spawn to exit). `null` when no
+    /// measured run wrote to stdout.
+    pub ttfb_ns: Option<Summary>,
 }
 
 /// Minimum, maximum and mean of the RSS samples.
