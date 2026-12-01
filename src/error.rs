@@ -1,5 +1,5 @@
 //! The library's error type: one enum, so a caller can tell which stage failed (reading,
-//! parsing, schema validation, process control) without parsing a message.
+//! parsing, type or semantic validation, process control) without parsing a message.
 
 use std::path::PathBuf;
 
@@ -30,10 +30,10 @@ pub enum Error {
         #[source]
         source: serde_json::Error,
     },
-    #[error("{path}: does not match the zbmk suite schema:\n  {}", .errors.join("\n  "))]
-    Schema { path: PathBuf, errors: Vec<String> },
-    #[error("{path}: {message}")]
-    Invalid { path: PathBuf, message: String },
+    /// Type, range or semantic problems in a suite. Every entry is one problem, usually
+    /// with a JSON pointer; structural serde failures are listed as a single entry.
+    #[error("{path}: invalid suite:\n  {}", .errors.join("\n  "))]
+    Invalid { path: PathBuf, errors: Vec<String> },
     #[error("cannot start {program}: {source}")]
     Spawn {
         program: String,
@@ -48,8 +48,6 @@ pub enum Error {
     },
     #[error("cannot inspect processes: {0}")]
     System(String),
-    #[error("internal schema error: {0}")]
-    InternalSchema(String),
     #[error("cannot serialize: {0}")]
     Serialize(#[source] serde_json::Error),
 }

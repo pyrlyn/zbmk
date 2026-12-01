@@ -12,24 +12,19 @@ publish = false
 # The binary crate's error type (main.rs only).
 anyhow = "1.0.105"
 # Command-line parsing (main.rs only).
-clap = { version = "4.6.10", features = ["derive"] }
-# Validates JSON and TOML suites against the generated schema; default features off, so no
-# network resolver and no extra format checkers.
-jsonschema = { version = "0.63.2", default-features = false }
-# wait4(2): exit status, CPU time and peak RSS of a finished child in one call.
+clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+# wait4(2), kill(2), RSS samples (proc_pidinfo / procfs) and host probes (uname, sysctl).
 libc = "0.2.191"
 # Generates the suite and report JSON Schemas from the Rust types.
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 # SHA-256 of the config, guest modules and runtime binaries.
-sha2 = "0.11.3"
-# RSS samples of the running child and host information; only the `system` feature.
-sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
+sha2 = { version = "0.11.3", default-features = false }
 # The library's error enum.
 thiserror = "2.0.21"
 # The human config format (TOML with comments).
-toml = "1.2.3"
+toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 
 [dev-dependencies]
 # Readable multi-line config fixtures in tests.
@@ -52,7 +47,8 @@ debug = "line-tables-only"
 debug = false
 
 # Release archives only (`cargo build --profile dist`): fat LTO, one codegen unit, stripped
-# symbols, abort on panic. 7.5 MiB -> 4.0 MiB on aarch64-apple-darwin, but the build takes
+# symbols, abort on panic. At the #1 baseline this was 7.5 MiB -> 4.0 MiB on
+# aarch64-apple-darwin; after later dependency cuts it is about 1.1 MiB. The build takes
 # twice as long, so plain `--release` stays fast. See docs/TARGET_SIZE.md.
 [profile.dist]
 inherits = "release"

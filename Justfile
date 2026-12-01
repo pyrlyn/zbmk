@@ -20,8 +20,8 @@ guests:
 
 # Run an example suite: `just bench server`, `just bench mobile`. A dev build on purpose: zbmk
 # measures child processes, so its own optimization level does not change the numbers, and
-# skipping the release build keeps ~285 MB of release artifacts out of target/
-# (docs/TARGET_SIZE.md).
+# skipping the release build keeps the release/ artifacts out of target/
+# (105 MiB after the later dependency cuts; docs/TARGET_SIZE.md).
 bench suite *args:
     cargo run -q -- run suites/{{suite}}.toml {{args}}
 
