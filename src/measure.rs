@@ -13,9 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
-
 use crate::error::{Error, Result};
+use crate::sys;
 
 const NANOS_PER_SEC: u64 = 1_000_000_000;
 const NANOS_PER_MICRO: u64 = 1_000;
@@ -103,7 +102,6 @@ pub fn run(program: &Path, args: &[String], cwd: &Path, limits: Limits) -> Resul
     let finished = Arc::new(AtomicBool::new(false));
     let timed_out = Arc::new(AtomicBool::new(false));
     let sampler = spawn_sampler(
-        child_id,
         pid,
         start,
         limits,
@@ -184,7 +182,6 @@ fn spawn_reader<R: Read + Send + 'static>(source: Option<R>) -> JoinHandle<Strin
 
 /// Samples the child's RSS until `finished` is set, and kills it once the timeout passes.
 fn spawn_sampler(
-    child_id: u32,
     pid: libc::pid_t,
     start: Instant,
     limits: Limits,
@@ -193,22 +190,12 @@ fn spawn_sampler(
 ) -> JoinHandle<Vec<u64>> {
     std::thread::spawn(move || {
         let mut samples = Vec::new();
-        let mut system = System::new().ok();
-        let sys_pid = Pid::from_u32(child_id);
-        let refresh = ProcessRefreshKind::nothing().with_memory();
         while !finished.load(Ordering::SeqCst) {
-            if let Some(system) = system.as_mut() {
-                system.refresh_processes_specifics(
-                    ProcessesToUpdate::Some(&[sys_pid]),
-                    true,
-                    refresh,
-                );
-                if let Some(process) = system.process(sys_pid) {
-                    let rss = process.memory();
-                    if rss > 0 && !finished.load(Ordering::SeqCst) {
-                        samples.push(rss);
-                    }
-                }
+            if let Some(rss) = sys::process_rss_bytes(pid)
+                && rss > 0
+                && !finished.load(Ordering::SeqCst)
+            {
+                samples.push(rss);
             }
             if start.elapsed() >= limits.timeout
                 && !finished.load(Ordering::SeqCst)
@@ -289,7 +276,6 @@ impl RunningChild {
         let max_rss = Arc::new(AtomicU64::new(0));
         let samples = Arc::new(Mutex::new(Vec::new()));
         let sampler = spawn_live_sampler(
-            child_id,
             pid,
             start,
             Limits {
@@ -438,7 +424,6 @@ impl Drop for RunningChild {
 
 #[allow(clippy::too_many_arguments)]
 fn spawn_live_sampler(
-    child_id: u32,
     pid: libc::pid_t,
     start: Instant,
     limits: Limits,
@@ -448,24 +433,14 @@ fn spawn_live_sampler(
     samples: Arc<Mutex<Vec<u64>>>,
 ) -> JoinHandle<()> {
     std::thread::spawn(move || {
-        let mut system = System::new().ok();
-        let sys_pid = Pid::from_u32(child_id);
-        let refresh = ProcessRefreshKind::nothing().with_memory();
         while !finished.load(Ordering::SeqCst) {
-            if let Some(system) = system.as_mut() {
-                system.refresh_processes_specifics(
-                    ProcessesToUpdate::Some(&[sys_pid]),
-                    true,
-                    refresh,
-                );
-                if let Some(process) = system.process(sys_pid) {
-                    let rss = process.memory();
-                    if rss > 0 && !finished.load(Ordering::SeqCst) {
-                        max_rss.fetch_max(rss, Ordering::Relaxed);
-                        if let Ok(mut list) = samples.lock() {
-                            list.push(rss);
-                        }
-                    }
+            if let Some(rss) = sys::process_rss_bytes(pid)
+                && rss > 0
+                && !finished.load(Ordering::SeqCst)
+            {
+                max_rss.fetch_max(rss, Ordering::Relaxed);
+                if let Ok(mut list) = samples.lock() {
+                    list.push(rss);
                 }
             }
             if start.elapsed() >= limits.timeout
