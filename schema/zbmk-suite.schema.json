@@ -484,7 +484,7 @@
     },
     "RuntimeConfig": {
       "additionalProperties": false,
-      "description": "One runtime: a built-in Wasm adapter or a plain CLI.",
+      "description": "One runtime: a CLI, or one of the built-in Wasm adapters.",
       "properties": {
         "args": {
           "default": [],

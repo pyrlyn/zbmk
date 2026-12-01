@@ -3,7 +3,7 @@ name = "zbmk"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
-description = "Benchmark framework for Wasm runtimes and any CLI"
+description = "Benchmark framework for any CLI"
 repository = "https://github.com/pyrlyn/zbmk"
 publish = false
 

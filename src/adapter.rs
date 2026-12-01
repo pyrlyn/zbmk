@@ -1,6 +1,6 @@
 //! Turns a benchmark into a command line for one runtime. The [`Runtime`] trait is the
-//! extension point; [`WasmRuntime`] covers the five built-in Wasm CLIs and [`CliRuntime`] runs
-//! any program from a template. Also finds executables on `PATH`.
+//! extension point; [`CliRuntime`] runs any program from a template, and [`WasmRuntime`]
+//! covers the five built-in Wasm CLIs. Also finds executables on `PATH`.
 
 use std::path::{Path, PathBuf};
 
