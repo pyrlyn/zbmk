@@ -18,16 +18,14 @@ row in the pull request that adds it.
 | Crate | Kind | Why here | Source |
 | --- | --- | --- | --- |
 | `anyhow` 1 | binary only | Error type of `main.rs` | https://github.com/dtolnay/anyhow |
-| `clap` 4 (`derive`) | binary only | Command-line parsing | https://github.com/clap-rs/clap |
-| `jsonschema` 0.63 (default features off) | normal | Validates JSON and TOML suites against the generated schema; no network resolver | https://github.com/Stranger6667/jsonschema |
-| `libc` 0.2 | normal | `wait4(2)`: exit status, CPU time and peak RSS of a child in one call; `kill(2)` of the process group on timeout | https://github.com/rust-lang/libc |
+| `clap` 4 (`std`, `derive`, `help`, `usage`, `error-context`; no `color` or `suggestions`) | binary only | Command-line parsing | https://github.com/clap-rs/clap |
+| `libc` 0.2 | normal | `wait4(2)`: exit status, CPU time and peak RSS of a child in one call; `kill(2)` of the process group on timeout; RSS samples (`proc_pidinfo` on macOS, `/proc/<pid>/statm` on Linux) and host OS, CPU and memory (`uname`, `sysctl`, `/proc`) | https://github.com/rust-lang/libc |
 | `schemars` 1 | normal | Generates the suite and report JSON Schemas from the Rust types | https://github.com/GREsau/schemars |
 | `serde` 1 (`derive`) | normal | (De)serialization of suites and reports | https://github.com/serde-rs/serde |
 | `serde_json` 1 | normal | JSON suites (agent mode) and the JSON report | https://github.com/serde-rs/json |
-| `sha2` 0.11 | normal | SHA-256 of the suite file, guest modules and runtime binaries | https://github.com/RustCrypto/hashes |
-| `sysinfo` 0.40 (only `system`) | normal | RSS samples of the running child; host OS, CPU and memory | https://github.com/GuillaumeGomez/sysinfo |
+| `sha2` 0.11 (no default features; the `oid` feature is unused) | normal | SHA-256 of the suite file, guest modules and runtime binaries | https://github.com/RustCrypto/hashes |
 | `thiserror` 2 | normal | The library's error enum | https://github.com/dtolnay/thiserror |
-| `toml` 1 | normal | TOML suites (human mode, with comments) | https://github.com/toml-rs/toml |
+| `toml` 1 (`parse`, `serde`, `std`; no `display`, zbmk does not write TOML) | normal | TOML suites (human mode, with comments) | https://github.com/toml-rs/toml |
 | `indoc` 2 | dev | Readable multi-line config fixtures in tests | https://github.com/dtolnay/indoc |
 
 Not used although pre-approved: `serde_with`, `strum`, `derive_more`, `bon`, `maplit` — the
