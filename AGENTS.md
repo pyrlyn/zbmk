@@ -1,0 +1,25 @@
+# Agent notes
+
+Start with [`README.md`](README.md): what zbmk measures, the config formats and the limits.
+
+## Workflow
+
+- One task, one branch, one pull request into `main`. Never push to `main` directly, never
+  force-push, never merge: the owner merges on an explicit command.
+- Before opening a pull request: `just check` (`cargo fmt --check`, `cargo clippy
+  --all-targets -- -D warnings`, `cargo test --all-targets`) under `mise exec`, and a real run
+  of an example suite (`just bench cli`). Put the commands and their output in the description.
+- Conventional Commits in English. No agent co-author trailers.
+
+## Standards
+
+- Rust only; no Python, no shell scripts beyond one-line `Justfile` recipes.
+- Every file opens with a `//!` header saying what it owns. No `unwrap`, `expect` or `panic!`
+  outside tests (enforced by `[lints.clippy]`). No magic numbers: named `const` values.
+- `config.rs` is the only module that parses a suite. A change to the suite or report types
+  regenerates the committed schema (`just schema`); a test fails while it is stale.
+- Only the binary prints. The library returns `zbmk::Error`; `anyhow` and `clap` stay in
+  `main.rs`.
+- A new crate needs the owner's approval and a row in [`toolchain.md`](toolchain.md).
+- Install nothing on the owner's machine and delete nothing outside this repository without
+  explicit permission.

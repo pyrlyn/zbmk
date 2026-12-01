@@ -1,0 +1,693 @@
+{
+  "$defs": {
+    "Availability": {
+      "description": "Whether a runtime could be used.",
+      "enum": [
+        "available",
+        "skipped"
+      ],
+      "type": "string"
+    },
+    "BuildInfo": {
+      "description": "How zbmk itself was built.",
+      "properties": {
+        "profile": {
+          "type": "string"
+        },
+        "rustc": {
+          "type": "string"
+        },
+        "rustflags": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "rustc",
+        "target",
+        "profile",
+        "rustflags"
+      ],
+      "type": "object"
+    },
+    "CaseResult": {
+      "description": "One benchmark on one runtime.",
+      "properties": {
+        "benchmark": {
+          "type": "string"
+        },
+        "cold_start": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunRecord"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The first invocation: process start to exit with nothing warm. Not in `metrics`."
+        },
+        "command": {
+          "description": "Full command line, program first.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "metrics": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Metrics"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Statistics over the measured runs; present when the case is `ok`."
+        },
+        "module": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "module_sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runs": {
+          "description": "Every measured run.",
+          "items": {
+            "$ref": "#/$defs/RunRecord"
+          },
+          "type": "array"
+        },
+        "runtime": {
+          "type": "string"
+        },
+        "settings": {
+          "$ref": "#/$defs/RunSettings"
+        },
+        "status": {
+          "$ref": "#/$defs/CaseStatus"
+        }
+      },
+      "required": [
+        "benchmark",
+        "runtime",
+        "status",
+        "command",
+        "settings",
+        "runs"
+      ],
+      "type": "object"
+    },
+    "CaseStatus": {
+      "description": "Outcome of one benchmark on one runtime.",
+      "oneOf": [
+        {
+          "const": "ok",
+          "description": "Every run produced the expected output.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "A run failed verification, timed out or could not start.",
+          "type": "string"
+        },
+        {
+          "const": "skipped",
+          "description": "Not run: the runtime is missing or cannot run this benchmark.",
+          "type": "string"
+        }
+      ]
+    },
+    "HostInfo": {
+      "description": "The machine the benchmark ran on.",
+      "properties": {
+        "arch": {
+          "type": "string"
+        },
+        "cpu_brand": {
+          "type": "string"
+        },
+        "kernel": {
+          "type": "string"
+        },
+        "logical_cores": {
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "os": {
+          "type": "string"
+        },
+        "os_version": {
+          "type": "string"
+        },
+        "physical_cores": {
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "total_memory_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "os",
+        "os_version",
+        "kernel",
+        "arch",
+        "cpu_brand",
+        "total_memory_bytes"
+      ],
+      "type": "object"
+    },
+    "Metrics": {
+      "description": "Statistics over the measured runs of a case.",
+      "properties": {
+        "cores_used_mean": {
+          "description": "Mean of (user + sys) / wall: average busy cores.",
+          "format": "double",
+          "type": "number"
+        },
+        "cpu_percent": {
+          "$ref": "#/$defs/Summary"
+        },
+        "ops_per_run": {
+          "description": "Units of work per run (`ops_per_run`, or 1 run).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "peak_rss_bytes": {
+          "$ref": "#/$defs/Summary",
+          "description": "OS-reported peak RSS per run."
+        },
+        "rss_sampled": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RssSampled"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Over every RSS sample of every measured run; `null` when runs were too short to sample."
+        },
+        "sys_cpu_ns": {
+          "$ref": "#/$defs/Summary"
+        },
+        "throughput_per_s": {
+          "description": "`ops_per_run` / mean wall seconds.",
+          "format": "double",
+          "type": "number"
+        },
+        "user_cpu_ns": {
+          "$ref": "#/$defs/Summary"
+        },
+        "wall_ns": {
+          "$ref": "#/$defs/Summary",
+          "description": "Latency: wall clock per run."
+        }
+      },
+      "required": [
+        "wall_ns",
+        "user_cpu_ns",
+        "sys_cpu_ns",
+        "cpu_percent",
+        "cores_used_mean",
+        "peak_rss_bytes",
+        "ops_per_run",
+        "throughput_per_s"
+      ],
+      "type": "object"
+    },
+    "Profile": {
+      "description": "What a suite is tuned for; decides which metrics the report puts first.",
+      "oneOf": [
+        {
+          "const": "server",
+          "description": "Throughput, latency percentiles and CPU use.",
+          "type": "string"
+        },
+        {
+          "const": "mobile",
+          "description": "Runtime binary size, peak RSS and cold start.",
+          "type": "string"
+        }
+      ]
+    },
+    "RssSampled": {
+      "description": "Minimum, maximum and mean of the RSS samples.",
+      "properties": {
+        "count": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mean_bytes": {
+          "format": "double",
+          "type": "number"
+        },
+        "min_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "count",
+        "min_bytes",
+        "max_bytes",
+        "mean_bytes"
+      ],
+      "type": "object"
+    },
+    "RunRecord": {
+      "description": "Raw numbers of one run.",
+      "properties": {
+        "cpu_percent": {
+          "description": "(user + sys) / wall × 100; above 100 on more than one core.",
+          "format": "double",
+          "type": "number"
+        },
+        "exit_code": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "peak_rss_bytes": {
+          "description": "OS-reported peak RSS (`ru_maxrss`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rss_samples": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "signal": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sys_cpu_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "user_cpu_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "wall_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "wall_ns",
+        "user_cpu_ns",
+        "sys_cpu_ns",
+        "cpu_percent",
+        "peak_rss_bytes",
+        "rss_samples"
+      ],
+      "type": "object"
+    },
+    "RunSettings": {
+      "additionalProperties": false,
+      "description": "Repetition and limits of one benchmark on one runtime.",
+      "properties": {
+        "runs": {
+          "default": 10,
+          "description": "Measured runs.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "sample_interval_ms": {
+          "default": 2,
+          "description": "Interval between RSS samples while a run is in progress.",
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "timeout_ms": {
+          "default": 60000,
+          "description": "A run that takes longer is killed and the case fails.",
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "warmups": {
+          "default": 3,
+          "description": "Unmeasured runs after the cold-start run.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "RuntimeInfo": {
+      "description": "A runtime and what identifies it.",
+      "properties": {
+        "binary_sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "binary_size_bytes": {
+          "description": "Size of the executable, or of `size_path` when set.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/RuntimeKind"
+        },
+        "name": {
+          "type": "string"
+        },
+        "note": {
+          "description": "Why it was skipped, or a caveat (for example a shim whose size is not the runtime's).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Resolved executable.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "program": {
+          "description": "As written in the suite.",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/Availability"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "program",
+        "status"
+      ],
+      "type": "object"
+    },
+    "RuntimeKind": {
+      "description": "Which adapter turns a benchmark into a command line.",
+      "oneOf": [
+        {
+          "const": "wasmtime",
+          "description": "`wasmtime run --invoke <export> <module> <args>`",
+          "type": "string"
+        },
+        {
+          "const": "wasmer",
+          "description": "`wasmer run --invoke <export> <module> <args>`",
+          "type": "string"
+        },
+        {
+          "const": "wasm3",
+          "description": "`wasm3 --func <export> <module> <args>`",
+          "type": "string"
+        },
+        {
+          "const": "wasmedge",
+          "description": "`wasmedge --reactor <module> <export> <args>`",
+          "type": "string"
+        },
+        {
+          "const": "kwa",
+          "description": "`kwa run <module> <export> <args>`",
+          "type": "string"
+        },
+        {
+          "const": "cli",
+          "description": "Any program; the command line comes from `command`.",
+          "type": "string"
+        }
+      ]
+    },
+    "SuiteInfo": {
+      "description": "The suite and its source file.",
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "profile": {
+          "$ref": "#/$defs/Profile"
+        },
+        "sha256": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "profile",
+        "path",
+        "sha256"
+      ],
+      "type": "object"
+    },
+    "Summary": {
+      "description": "Summary of one metric over the measured runs.",
+      "properties": {
+        "max": {
+          "format": "double",
+          "type": "number"
+        },
+        "mean": {
+          "format": "double",
+          "type": "number"
+        },
+        "min": {
+          "format": "double",
+          "type": "number"
+        },
+        "n": {
+          "description": "Number of values.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p50": {
+          "format": "double",
+          "type": "number"
+        },
+        "p95": {
+          "format": "double",
+          "type": "number"
+        },
+        "p99": {
+          "format": "double",
+          "type": "number"
+        },
+        "stddev": {
+          "description": "Sample standard deviation (n - 1); 0 for a single value.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "n",
+        "min",
+        "max",
+        "mean",
+        "stddev",
+        "p50",
+        "p95",
+        "p99"
+      ],
+      "type": "object"
+    },
+    "ToolInfo": {
+      "description": "A recorded tool version.",
+      "properties": {
+        "command": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "description": "`null` when the tool is missing or the probe failed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "command"
+      ],
+      "type": "object"
+    },
+    "Totals": {
+      "description": "Case counts by status.",
+      "properties": {
+        "failed": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ok": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skipped": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ok",
+        "failed",
+        "skipped"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/pyrlyn/zbmk/main/schema/zbmk-report.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One benchmark run of a whole suite.",
+  "properties": {
+    "cases": {
+      "items": {
+        "$ref": "#/$defs/CaseResult"
+      },
+      "type": "array"
+    },
+    "env": {
+      "additionalProperties": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "description": "Values of the suite's `record_env` variables; `null` when unset.",
+      "type": "object"
+    },
+    "finished_unix_ms": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "format_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "host": {
+      "$ref": "#/$defs/HostInfo"
+    },
+    "runtimes": {
+      "items": {
+        "$ref": "#/$defs/RuntimeInfo"
+      },
+      "type": "array"
+    },
+    "started_unix_ms": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "suite": {
+      "$ref": "#/$defs/SuiteInfo"
+    },
+    "tools": {
+      "items": {
+        "$ref": "#/$defs/ToolInfo"
+      },
+      "type": "array"
+    },
+    "totals": {
+      "$ref": "#/$defs/Totals"
+    },
+    "zbmk": {
+      "$ref": "#/$defs/BuildInfo"
+    }
+  },
+  "required": [
+    "format_version",
+    "suite",
+    "started_unix_ms",
+    "finished_unix_ms",
+    "zbmk",
+    "host",
+    "env",
+    "tools",
+    "runtimes",
+    "cases",
+    "totals"
+  ],
+  "title": "zbmk report",
+  "type": "object"
+}

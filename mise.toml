@@ -1,0 +1,15 @@
+[tools]
+rust = { version = "1.100.0", components = "rustfmt,clippy" } # the single source of the Rust pin; CI reads it
+mold = { version = "3.0.0", os = ["linux"] } # linker, Linux only; mise [env] below turns it on where it is installed
+"wasm-tools" = "1.263.0" # `just guests`: rebuilds guests/*.wasm from the .wat sources; not needed to build zbmk
+wasmtime = "50.0.1" # optional: a runtime for the example suites; zbmk skips any runtime it cannot find
+
+[env]
+# mold as the Linux linker only where mise has installed it (clang is the driver): without mold
+# the variable is empty and the default linker stays, so a Linux machine without mold or clang
+# still builds. Not in .cargo/config.toml: a missing mold there would break every Linux build.
+# Cargo takes these only when RUSTFLAGS is unset. macOS keeps Apple ld. Windows is not
+# supported (zbmk measures processes with wait4(2)). The probe variable stops `mise which`
+# from recursing.
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "{% if os() == 'linux' and get_env(name='MISE_MOLD_PROBE', default='') == '' %}{{ exec(command='MISE_MOLD_PROBE=1 \"' ~ mise_bin ~ '\" which mold >/dev/null 2>&1 && echo \"-C linker=clang -C link-arg=-fuse-ld=mold\" || true') }}{% endif %}"
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "{% if os() == 'linux' and get_env(name='MISE_MOLD_PROBE', default='') == '' %}{{ exec(command='MISE_MOLD_PROBE=1 \"' ~ mise_bin ~ '\" which mold >/dev/null 2>&1 && echo \"-C linker=clang -C link-arg=-fuse-ld=mold\" || true') }}{% endif %}"

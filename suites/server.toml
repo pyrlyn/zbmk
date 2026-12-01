@@ -1,0 +1,61 @@
+# Server profile: throughput, latency percentiles and CPU on CPU-bound guests.
+# Human mode: TOML with comments. The agent-mode twin of a suite is plain JSON validated
+# against ../schema/zbmk-suite.schema.json (see mobile.json).
+name = "server"
+description = "fib(30..40), an xorshift loop and FNV-1a over linear memory, on every installed Wasm runtime"
+profile = "server"
+
+# No [[runtimes]] table: the five built-in runtimes (wasmtime, wasmer, wasm3, wasmedge, kwa)
+# are looked up on PATH; a missing one is skipped with a note. Point one at a binary with
+# `zbmk run --bin kwa=/path/to/kwa.kexe`.
+
+[defaults]
+warmups = 2          # unmeasured runs after the cold-start run
+runs = 10            # measured runs per benchmark and runtime
+timeout_ms = 120000  # fib(40) takes ~27 s per run in an interpreter
+sample_interval_ms = 2
+
+# Versions of the tools that built the guests go into the report.
+[[tools]]
+name = "wasm-tools"
+command = ["wasm-tools", "--version"]
+
+[[benchmarks]]
+name = "fib-30"
+module = "../guests/fib.wasm"
+export = "fib"
+args = ["30"]
+# Runtimes decorate results differently (wasm3 prints "Result: 832040"); compare the last token.
+expect = { stdout = "832040", mode = "last_token" }
+
+[[benchmarks]]
+name = "fib-35"
+module = "../guests/fib.wasm"
+export = "fib"
+args = ["35"]
+expect = { stdout = "9227465", mode = "last_token" }
+
+[[benchmarks]]
+name = "fib-40"
+module = "../guests/fib.wasm"
+export = "fib"
+args = ["40"]
+runs = 3             # long; fewer runs
+warmups = 0
+expect = { stdout = "102334155", mode = "last_token" }
+
+[[benchmarks]]
+name = "xorshift-10m"
+module = "../guests/xorshift.wasm"
+export = "xorshift"
+args = ["10000000"]
+ops_per_run = 10000000   # throughput in loop iterations per second
+expect = { stdout = "3039611916969981977", mode = "last_token" }
+
+[[benchmarks]]
+name = "fnv-10mib"
+module = "../guests/fnv.wasm"
+export = "fnv"
+args = ["1024", "10"]
+ops_per_run = 10485760   # bytes hashed per run (1 MiB x 10 rounds)
+expect = { stdout = "-1292067387", mode = "last_token" }

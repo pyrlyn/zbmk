@@ -1,0 +1,54 @@
+# zbmk CI: fmt, clippy with -D warnings, the tests and a smoke run of the CLI example suite on
+# Linux x86_64 and macOS arm64. Windows is not supported (zbmk measures processes with
+# wait4(2)). Self-contained on purpose: the shared pyrlyn/ci ci-rust.yml on `main` currently
+# fails to load ("workflow file issue"), so nothing here depends on it.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - runner: macos-26
+            target: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Rust comes from mise.toml (1.100.0), the single source of the pin. Only Rust is
+      # installed; wasm-tools, wasmtime and mold stay optional.
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          install_args: rust
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - name: Check the Rust version
+        run: rustc --version | grep -F "rustc 1.100.0"
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --all-targets --locked
+      - name: Smoke run (suites/cli.toml)
+        run: cargo run --locked -- run suites/cli.toml --out target/zbmk-smoke
