@@ -228,12 +228,12 @@ fn spawn_session(program: &Path, args: &[String], cwd: &Path, stdin: Stdio) -> R
             program: program_name.clone(),
             source,
         })?;
-        return Ok(Session {
+        Ok(Session {
             program: program_name,
             pid,
             child,
             job,
-        });
+        })
     }
     #[cfg(not(windows))]
     {

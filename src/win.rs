@@ -38,22 +38,17 @@ const RELATION_PROCESSOR_CORE: u32 = 0;
 /// `HKEY_LOCAL_MACHINE`.
 const HKEY_LOCAL_MACHINE: RawHandle = 0x8000_0002u32 as usize as RawHandle;
 
-type BOOL = i32;
-type DWORD = u32;
-type WCHAR = u16;
-type NTSTATUS = i32;
-
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct FileTime {
-    dw_low_date_time: DWORD,
-    dw_high_date_time: DWORD,
+    dw_low_date_time: u32,
+    dw_high_date_time: u32,
 }
 
 #[repr(C)]
 struct ProcessMemoryCounters {
-    cb: DWORD,
-    page_fault_count: DWORD,
+    cb: u32,
+    page_fault_count: u32,
     peak_working_set_size: usize,
     working_set_size: usize,
     quota_peak_paged_pool_usage: usize,
@@ -66,8 +61,8 @@ struct ProcessMemoryCounters {
 
 #[repr(C)]
 struct MemoryStatusEx {
-    length: DWORD,
-    memory_load: DWORD,
+    length: u32,
+    memory_load: u32,
     total_phys: u64,
     avail_phys: u64,
     total_page_file: u64,
@@ -79,12 +74,12 @@ struct MemoryStatusEx {
 
 #[repr(C)]
 struct OsVersionInfoW {
-    os_version_info_size: DWORD,
-    major_version: DWORD,
-    minor_version: DWORD,
-    build_number: DWORD,
-    platform_id: DWORD,
-    csd_version: [WCHAR; 128],
+    os_version_info_size: u32,
+    major_version: u32,
+    minor_version: u32,
+    build_number: u32,
+    platform_id: u32,
+    csd_version: [u16; 128],
 }
 
 /// `JOBOBJECT_BASIC_LIMIT_INFORMATION` on 64-bit Windows (64 bytes).
@@ -92,15 +87,15 @@ struct OsVersionInfoW {
 struct JobObjectBasicLimitInformation {
     per_process_user_time_limit: i64,
     per_job_user_time_limit: i64,
-    limit_flags: DWORD,
-    _pad_flags: DWORD,
+    limit_flags: u32,
+    _pad_flags: u32,
     minimum_working_set_size: usize,
     maximum_working_set_size: usize,
-    active_process_limit: DWORD,
-    _pad_active: DWORD,
+    active_process_limit: u32,
+    _pad_active: u32,
     affinity: usize,
-    priority_class: DWORD,
-    scheduling_class: DWORD,
+    priority_class: u32,
+    scheduling_class: u32,
 }
 
 /// `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` on 64-bit Windows.
@@ -119,43 +114,42 @@ struct JobObjectExtendedLimitInformation {
 #[derive(Clone, Copy)]
 struct SystemLogicalProcessorInformation {
     processor_mask: usize,
-    relationship: DWORD,
-    _pad: DWORD,
+    relationship: u32,
+    _pad: u32,
     _rest: [u64; 2],
 }
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn CloseHandle(handle: RawHandle) -> BOOL;
-    fn GetCurrentProcess() -> RawHandle;
-    fn OpenProcess(desired_access: DWORD, inherit: BOOL, process_id: DWORD) -> RawHandle;
+    fn CloseHandle(handle: RawHandle) -> i32;
+    fn OpenProcess(desired_access: u32, inherit: i32, process_id: u32) -> RawHandle;
     fn GetProcessTimes(
         process: RawHandle,
         creation: *mut FileTime,
         exit: *mut FileTime,
         kernel: *mut FileTime,
         user: *mut FileTime,
-    ) -> BOOL;
-    fn CreateJobObjectW(attributes: *mut core::ffi::c_void, name: *const WCHAR) -> RawHandle;
-    fn AssignProcessToJobObject(job: RawHandle, process: RawHandle) -> BOOL;
-    fn TerminateJobObject(job: RawHandle, exit_code: u32) -> BOOL;
+    ) -> i32;
+    fn CreateJobObjectW(attributes: *mut core::ffi::c_void, name: *const u16) -> RawHandle;
+    fn AssignProcessToJobObject(job: RawHandle, process: RawHandle) -> i32;
+    fn TerminateJobObject(job: RawHandle, exit_code: u32) -> i32;
     fn SetInformationJobObject(
         job: RawHandle,
         info_class: i32,
         info: *const core::ffi::c_void,
-        length: DWORD,
-    ) -> BOOL;
+        length: u32,
+    ) -> i32;
     fn SetNamedPipeHandleState(
         pipe: RawHandle,
-        mode: *const DWORD,
-        max_collection: *const DWORD,
-        collect_timeout: *const DWORD,
-    ) -> BOOL;
-    fn GlobalMemoryStatusEx(status: *mut MemoryStatusEx) -> BOOL;
+        mode: *const u32,
+        max_collection: *const u32,
+        collect_timeout: *const u32,
+    ) -> i32;
+    fn GlobalMemoryStatusEx(status: *mut MemoryStatusEx) -> i32;
     fn GetLogicalProcessorInformation(
         buffer: *mut SystemLogicalProcessorInformation,
-        returned_length: *mut DWORD,
-    ) -> BOOL;
+        returned_length: *mut u32,
+    ) -> i32;
 }
 
 #[link(name = "psapi")]
@@ -163,31 +157,31 @@ unsafe extern "system" {
     fn GetProcessMemoryInfo(
         process: RawHandle,
         counters: *mut ProcessMemoryCounters,
-        size: DWORD,
-    ) -> BOOL;
+        size: u32,
+    ) -> i32;
 }
 
 #[link(name = "ntdll")]
 unsafe extern "system" {
-    fn RtlGetVersion(info: *mut OsVersionInfoW) -> NTSTATUS;
+    fn RtlGetVersion(info: *mut OsVersionInfoW) -> i32;
 }
 
 #[link(name = "advapi32")]
 unsafe extern "system" {
     fn RegOpenKeyExW(
         key: RawHandle,
-        sub_key: *const WCHAR,
-        options: DWORD,
-        desired: DWORD,
+        sub_key: *const u16,
+        options: u32,
+        desired: u32,
         result: *mut RawHandle,
     ) -> i32;
     fn RegQueryValueExW(
         key: RawHandle,
-        value_name: *const WCHAR,
-        reserved: *mut DWORD,
-        value_type: *mut DWORD,
+        value_name: *const u16,
+        reserved: *mut u32,
+        value_type: *mut u32,
         data: *mut u8,
-        data_size: *mut DWORD,
+        data_size: *mut u32,
     ) -> i32;
     fn RegCloseKey(key: RawHandle) -> i32;
 }
@@ -201,7 +195,7 @@ fn filetime_ns(time: FileTime) -> u64 {
     ticks.saturating_mul(FILETIME_TICK_NS)
 }
 
-fn wide(text: &str) -> Vec<WCHAR> {
+fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
@@ -235,7 +229,7 @@ impl Job {
     fn apply_kill_on_close(&self) {
         let mut info = unsafe { std::mem::zeroed::<JobObjectExtendedLimitInformation>() };
         info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        let size = DWORD::try_from(std::mem::size_of_val(&info)).unwrap_or(0);
+        let size = u32::try_from(std::mem::size_of_val(&info)).unwrap_or(0);
         // SAFETY: `info` is a valid extended-limit structure; failure only means we
         // must terminate the job explicitly, which `terminate` already does.
         let _ = unsafe {
@@ -314,7 +308,7 @@ fn process_resources_handle(handle: RawHandle) -> ProcessResources {
     let times_ok =
         unsafe { GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) };
     let mut counters = unsafe { std::mem::zeroed::<ProcessMemoryCounters>() };
-    counters.cb = DWORD::try_from(std::mem::size_of::<ProcessMemoryCounters>()).unwrap_or(0);
+    counters.cb = u32::try_from(std::mem::size_of::<ProcessMemoryCounters>()).unwrap_or(0);
     // SAFETY: `counters` is sized in `cb`; the handle is a process we own or have opened.
     let mem_ok = unsafe { GetProcessMemoryInfo(handle, &mut counters, counters.cb) };
     ProcessResources {
@@ -341,26 +335,12 @@ pub fn process_rss_bytes(pid: Pid) -> Option<u64> {
         return None;
     }
     let mut counters = unsafe { std::mem::zeroed::<ProcessMemoryCounters>() };
-    counters.cb = DWORD::try_from(std::mem::size_of::<ProcessMemoryCounters>()).unwrap_or(0);
+    counters.cb = u32::try_from(std::mem::size_of::<ProcessMemoryCounters>()).unwrap_or(0);
     // SAFETY: `handle` is a process we just opened; `counters` is correctly sized.
     let ok = unsafe { GetProcessMemoryInfo(handle, &mut counters, counters.cb) };
     unsafe {
         let _ = CloseHandle(handle);
     }
-    if ok == 0 {
-        None
-    } else {
-        Some(u64::try_from(counters.working_set_size).unwrap_or(0))
-    }
-}
-
-/// Current process RSS via the pseudo-handle (no `OpenProcess`).
-pub fn current_process_rss_bytes() -> Option<u64> {
-    // SAFETY: `GetCurrentProcess` is a pseudo-handle and must not be closed.
-    let handle = unsafe { GetCurrentProcess() };
-    let mut counters = unsafe { std::mem::zeroed::<ProcessMemoryCounters>() };
-    counters.cb = DWORD::try_from(std::mem::size_of::<ProcessMemoryCounters>()).unwrap_or(0);
-    let ok = unsafe { GetProcessMemoryInfo(handle, &mut counters, counters.cb) };
     if ok == 0 {
         None
     } else {
@@ -397,7 +377,7 @@ pub fn host_snapshot() -> HostSnapshot {
 
 fn rtl_version() -> Option<(u32, u32, u32)> {
     let mut info = unsafe { std::mem::zeroed::<OsVersionInfoW>() };
-    info.os_version_info_size = DWORD::try_from(std::mem::size_of::<OsVersionInfoW>()).ok()?;
+    info.os_version_info_size = u32::try_from(std::mem::size_of::<OsVersionInfoW>()).ok()?;
     // SAFETY: `info` is a valid `OSVERSIONINFOW` with the size field set.
     let status = unsafe { RtlGetVersion(&mut info) };
     if status == STATUS_SUCCESS {
@@ -409,7 +389,7 @@ fn rtl_version() -> Option<(u32, u32, u32)> {
 
 fn total_memory() -> Option<u64> {
     let mut status = unsafe { std::mem::zeroed::<MemoryStatusEx>() };
-    status.length = DWORD::try_from(std::mem::size_of::<MemoryStatusEx>()).ok()?;
+    status.length = u32::try_from(std::mem::size_of::<MemoryStatusEx>()).ok()?;
     // SAFETY: `status` is a valid `MEMORYSTATUSEX` with `length` set.
     let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
     if ok == 0 {
@@ -429,7 +409,7 @@ fn cpu_brand() -> Option<String> {
     if status != 0 || is_invalid(key) {
         return None;
     }
-    let mut size: DWORD = 0;
+    let mut size: u32 = 0;
     // SAFETY: a null data pointer with a valid size out-parameter queries the needed length.
     let _ = unsafe {
         RegQueryValueExW(
@@ -461,12 +441,14 @@ fn cpu_brand() -> Option<String> {
     }
     buf.truncate(len as usize);
     // REG_SZ is UTF-16, optionally nul-terminated.
-    if buf.len() % 2 != 0 {
+    if !buf.len().is_multiple_of(2) {
         return None;
     }
     let units: Vec<u16> = buf
-        .chunks_exact(2)
-        .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|chunk| u16::from_le_bytes(*chunk))
         .take_while(|unit| *unit != 0)
         .collect();
     let text = String::from_utf16(&units).ok()?;
@@ -479,7 +461,7 @@ fn cpu_brand() -> Option<String> {
 }
 
 fn physical_cores() -> Option<usize> {
-    let mut bytes: DWORD = 0;
+    let mut bytes: u32 = 0;
     // SAFETY: a first call with a null buffer writes the required size and fails.
     unsafe {
         GetLogicalProcessorInformation(ptr::null_mut(), &mut bytes);

@@ -59,7 +59,7 @@ fn unix_pid(pid: u32) -> Option<libc::pid_t> {
 pub fn host_snapshot() -> HostSnapshot {
     #[cfg(windows)]
     {
-        return crate::win::host_snapshot();
+        crate::win::host_snapshot()
     }
     #[cfg(not(windows))]
     {
