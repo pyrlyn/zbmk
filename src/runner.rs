@@ -1034,4 +1034,188 @@ mod tests {
         assert_eq!(report.totals.pending, 1);
         assert_eq!(report.totals.failed, 0);
     }
+
+    const SH_RUNTIME: &str = r#"
+        [[runtimes]]
+        name = "sh"
+        kind = "cli"
+        command = ["/bin/sh", "-c", "{args}"]
+        version_args = []
+    "#;
+
+    fn sh_suite(body: &str) -> String {
+        format!("name = \"kinds\"\n{SH_RUNTIME}\n{body}")
+    }
+
+    #[test]
+    fn invoke_records_wall_stdout_and_leaves_http_and_n2n_absent() {
+        let suite = sh_suite(indoc! {r#"
+            [defaults]
+            warmups = 1
+            runs = 3
+            [[benchmarks]]
+            name = "hello"
+            args = ["printf 'hi\\n'"]
+            expect = { stdout = "hi", mode = "trimmed" }
+        "#});
+        let report = run(&suite, &Options::default());
+        assert_eq!(report.cases.len(), 1);
+        let case = &report.cases[0];
+        assert_eq!(case.kind, BenchmarkKind::Invoke);
+        assert_eq!(case.status, CaseStatus::Ok, "{:?}", case.note);
+        assert_eq!(case.runs.len(), 3);
+        let metrics = case.metrics.as_ref().expect("invoke metrics");
+        assert_eq!(metrics.wall_ns.n, 3);
+        assert!(metrics.wall_ns.p50 > 0.0);
+        assert!(case.load.is_none());
+        assert!(case.n2n.is_none());
+        // stdout was checked; TTFB may be present because printf writes a byte
+        assert!(case.cold_start.is_some());
+    }
+
+    #[test]
+    fn invoke_nonzero_exit_and_stderr_are_verified() {
+        let suite = sh_suite(indoc! {r#"
+            [defaults]
+            warmups = 0
+            runs = 1
+            [[benchmarks]]
+            name = "oops"
+            args = ["echo oops >&2; exit 3"]
+            expect = { stderr = "oops", exit_code = 3 }
+        "#});
+        let report = run(&suite, &Options::default());
+        assert_eq!(
+            report.cases[0].status,
+            CaseStatus::Ok,
+            "{:?}",
+            report.cases[0].note
+        );
+        assert_eq!(report.cases[0].metrics.as_ref().unwrap().wall_ns.n, 1);
+    }
+
+    #[test]
+    fn invoke_timeout_fails_the_case() {
+        let suite = sh_suite(indoc! {r#"
+            [defaults]
+            warmups = 0
+            runs = 1
+            timeout_ms = 200
+            [[benchmarks]]
+            name = "slow"
+            args = ["sleep 2"]
+        "#});
+        let report = run(&suite, &Options::default());
+        assert_eq!(report.cases[0].status, CaseStatus::Failed);
+        let note = report.cases[0].note.as_deref().unwrap_or("");
+        assert!(
+            note.contains("timeout") || note.contains("timed out") || note.contains("killed"),
+            "{note}"
+        );
+        assert!(report.cases[0].metrics.is_none());
+    }
+
+    #[test]
+    fn n2n_metrics_are_present_and_other_kinds_are_absent() {
+        let suite = sh_suite(indoc! {r#"
+            [[benchmarks]]
+            name = "echo-stdio"
+            kind = "n2n"
+            [benchmarks.n2n]
+            transport = "stdio"
+            command = ["/bin/sh", "-c", "while IFS= read -r line; do printf '%s\n' \"$line\"; done"]
+            count = 2
+            concurrency = 2
+            [[benchmarks.n2n.messages]]
+            send = "hello\n"
+            expect = "hello\n"
+            match = "line"
+        "#});
+        let report = run(&suite, &Options::default());
+        let case = &report.cases[0];
+        assert_eq!(case.kind, BenchmarkKind::N2n);
+        assert_eq!(case.status, CaseStatus::Ok, "{:?}", case.note);
+        assert!(case.metrics.is_none());
+        assert!(case.load.is_none());
+        let n2n = case.n2n.as_ref().expect("n2n metrics");
+        assert_eq!(n2n.ok, 4); // 2 count * 2 concurrency * 1 message
+        assert_eq!(n2n.mismatch + n2n.timeout + n2n.failed, 0);
+        assert_eq!(n2n.correctness_ratio, 1.0);
+        let summary = n2n.exchange_ns.as_ref().unwrap();
+        assert!(summary.p50 > 0.0 && summary.max >= summary.p99);
+    }
+
+    #[test]
+    fn cases_are_ordered_by_benchmark_then_runtime() {
+        let suite = indoc! {r#"
+            name = "order"
+            [[runtimes]]
+            name = "sh-a"
+            kind = "cli"
+            command = ["/bin/echo", "{args}"]
+            version_args = []
+            [[runtimes]]
+            name = "sh-b"
+            kind = "cli"
+            command = ["/bin/echo", "{args}"]
+            version_args = []
+            [defaults]
+            warmups = 0
+            runs = 1
+            [[benchmarks]]
+            name = "one"
+            args = ["one"]
+            expect = { stdout = "one" }
+            [[benchmarks]]
+            name = "two"
+            args = ["two"]
+            expect = { stdout = "two" }
+        "#};
+        let report = run(suite, &Options::default());
+        let names: Vec<(&str, &str)> = report
+            .cases
+            .iter()
+            .map(|case| (case.benchmark.as_str(), case.runtime.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                ("one", "sh-a"),
+                ("one", "sh-b"),
+                ("two", "sh-a"),
+                ("two", "sh-b")
+            ]
+        );
+    }
+
+    #[test]
+    fn report_json_records_kind_and_format_version() {
+        let suite = sh_suite(indoc! {r#"
+            [defaults]
+            warmups = 0
+            runs = 1
+            [[benchmarks]]
+            name = "hello"
+            args = ["printf hi"]
+            expect = { stdout = "hi" }
+        "#});
+        let report = run(&suite, &Options::default());
+        assert_eq!(report.format_version, crate::report::REPORT_FORMAT_VERSION);
+        let json = report.to_json().unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["format_version"], 5);
+        assert_eq!(value["cases"][0]["kind"], "invoke");
+        assert!(value["cases"][0]["metrics"].is_object());
+        assert!(value["cases"][0]["n2n"].is_null() || value["cases"][0].get("n2n").is_none());
+        assert!(value["cases"][0]["load"].is_null() || value["cases"][0].get("load").is_none());
+        // Writing the JSON to a file under target/ is the same document agents read.
+        let dir =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/zbmk-report-tests");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("hello.json");
+        std::fs::write(&path, &json).unwrap();
+        let reread: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(reread["totals"]["ok"], 1);
+    }
 }

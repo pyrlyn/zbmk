@@ -9,6 +9,7 @@ use anyhow::{Context, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 
 use zbmk::config::{self, SUITE_SCHEMA_PATH};
+use zbmk::interactive::{self, IoPrompter};
 use zbmk::report::{self, Availability, CaseStatus, REPORT_SCHEMA_PATH, Report};
 use zbmk::runner::{self, Event, Options};
 use zbmk::units::{bytes, duration, rate};
@@ -38,6 +39,12 @@ enum Command {
     Validate {
         /// Suite file.
         suite: PathBuf,
+    },
+    /// Build a suite file by answering prompts (stdin). For agents, write the suite as JSON or TOML instead.
+    Init {
+        /// Path to write. Refuses to overwrite an existing file.
+        #[arg(default_value = "suite.toml")]
+        path: PathBuf,
     },
     /// Print or write the JSON Schema of suites (default) or reports.
     Schema {
@@ -104,6 +111,15 @@ fn main() -> anyhow::Result<ExitCode> {
                 loaded.suite.name,
                 loaded.suite.benchmarks.len()
             );
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Init { path } => {
+            let stdin = std::io::stdin();
+            let stdout = std::io::stdout();
+            let mut prompter = IoPrompter::new(stdin.lock(), stdout.lock());
+            let suite = interactive::collect_suite(&mut prompter).map_err(anyhow::Error::msg)?;
+            interactive::write_suite(&suite, &path).map_err(anyhow::Error::msg)?;
+            println!("wrote {}", path.display());
             Ok(ExitCode::SUCCESS)
         }
         Command::Schema { report, write } => {

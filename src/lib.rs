@@ -8,6 +8,7 @@ pub mod adapter;
 pub mod config;
 pub mod error;
 pub mod html;
+pub mod interactive;
 pub mod load;
 pub mod measure;
 pub mod n2n;

@@ -26,6 +26,7 @@ with an error message for a bad suite or option.
 | --- | --- |
 | `zbmk run <suite> [-o DIR] [--format json,html] [--runtime NAME]... [--bench NAME]... [--bin NAME=PATH]... [--runs N] [--warmups N] [--quiet]` | Runs a suite. `--quiet` prints only the report paths (for agents). |
 | `zbmk validate <suite>` | Parses and validates a suite without running it. |
+| `zbmk init [PATH]` | Builds a suite file (`suite.toml` by default) by asking for a name, profile, runtimes and benchmarks (`invoke`, `http_load` or `n2n`). Refuses to overwrite. |
 | `zbmk schema [--report] [--write FILE]` | Prints or writes the suite (or report) JSON Schema. |
 
 ## What is measured
