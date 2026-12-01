@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use crate::adapter::{self, Invocation, Runtime};
 use crate::config::{
-    Benchmark, BenchmarkKind, DeclaredStatus, LoadedSuite, MissingStatus, PrecompileConfig,
-    RunSettings, RuntimeConfig, RuntimeKind,
+    Benchmark, BenchmarkKind, DeclaredStatus, LoadedSuite, MissingStatus, PositiveU32,
+    PrecompileConfig, RunSettings, RuntimeConfig, RuntimeKind,
 };
 use crate::error::{Error, Result};
 use crate::load::{
@@ -89,6 +89,13 @@ pub fn run_suite(
     let suite = &loaded.suite;
     let configs = loaded.runtimes();
     check_names(loaded, options, &configs)?;
+    let runs_override = match options.runs {
+        Some(value) => Some(PositiveU32::try_from(value).map_err(|err| Error::Invalid {
+            path: loaded.path.clone(),
+            errors: vec![format!("--runs: {err}")],
+        })?),
+        None => None,
+    };
 
     let mut runtimes = Vec::new();
     for mut config in configs {
@@ -119,7 +126,7 @@ pub fn run_suite(
             continue;
         }
         let mut settings = bench.settings(suite.defaults);
-        settings.runs = options.runs.unwrap_or(settings.runs);
+        settings.runs = runs_override.unwrap_or(settings.runs);
         settings.warmups = options.warmups.unwrap_or(settings.warmups);
         let module = bench.module.as_deref().map(|path| loaded.resolve(path));
         let module_sha256 = module.as_ref().and_then(|path| {
@@ -204,7 +211,7 @@ fn check_names(
 ) -> Result<()> {
     let invalid = |message: String| Error::Invalid {
         path: loaded.path.clone(),
-        message,
+        errors: vec![message],
     };
     for name in options.runtimes.iter().chain(options.binaries.keys()) {
         if !configs.iter().any(|config| &config.name == name) {
@@ -439,8 +446,8 @@ fn run_case(
         .collect();
 
     let limits = Limits {
-        timeout: Duration::from_millis(settings.timeout_ms),
-        sample_interval: Duration::from_millis(settings.sample_interval_ms),
+        timeout: Duration::from_millis(settings.timeout_ms.get()),
+        sample_interval: Duration::from_millis(settings.sample_interval_ms.get()),
     };
     let once = || -> std::result::Result<Measurement, String> {
         let run = measure::run(program, &args, cwd, limits).map_err(|err| err.to_string())?;
@@ -462,7 +469,7 @@ fn run_case(
         }
     }
     let mut runs = Vec::new();
-    for index in 0..settings.runs {
+    for index in 0..settings.runs.get() {
         match once() {
             Ok(run) => {
                 case.runs.push(record(&run));
@@ -474,7 +481,7 @@ fn run_case(
             }
         }
     }
-    case.metrics = metrics(&runs, bench.ops_per_run);
+    case.metrics = metrics(&runs, bench.ops_per_run.map(|ops| ops.get()));
     case.status = if case.metrics.is_some() {
         CaseStatus::Ok
     } else {
@@ -568,8 +575,8 @@ fn precompile_module(
         "",
     );
     let limits = Limits {
-        timeout: Duration::from_millis(PRECOMPILE_TIMEOUT_MS.max(settings.timeout_ms)),
-        sample_interval: Duration::from_millis(settings.sample_interval_ms),
+        timeout: Duration::from_millis(PRECOMPILE_TIMEOUT_MS.max(settings.timeout_ms.get())),
+        sample_interval: Duration::from_millis(settings.sample_interval_ms.get()),
     };
     let run = measure::run(program, &args, cwd, limits).map_err(|err| err.to_string())?;
     if run.timed_out {
@@ -649,7 +656,7 @@ fn run_http_case(
         program,
         &args,
         cwd,
-        Duration::from_millis(settings.sample_interval_ms),
+        Duration::from_millis(settings.sample_interval_ms.get()),
         Duration::from_millis(HTTP_SERVER_TIMEOUT_MS),
     ) {
         Ok(child) => child,
@@ -920,6 +927,22 @@ mod tests {
         assert_eq!(report.cases.len(), 1);
         assert_eq!(report.cases[0].runs.len(), 1);
         assert_eq!(report.runtimes.len(), 1);
+    }
+
+    #[test]
+    fn zero_runs_override_is_rejected() {
+        let options = Options {
+            runs: Some(0),
+            ..Options::default()
+        };
+        let err = run_suite(&loaded(ECHO_SUITE), &options, &mut |_| {}).unwrap_err();
+        let Error::Invalid { errors, .. } = err else {
+            panic!("expected Invalid, got {err}");
+        };
+        assert!(
+            errors.iter().any(|e| e.starts_with("--runs:")),
+            "{errors:?}"
+        );
     }
 
     #[test]
