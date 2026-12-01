@@ -132,7 +132,7 @@ agents and editors; a test fails while it is stale.
 On top of the change above, `clap` keeps `std`, `derive`, `help`, `usage` and
 `error-context`, and drops `color` and `suggestions`; `sha2` is used with no default
 features (the unused `oid` feature pulled `const-oid`); `toml` keeps `parse`, `serde` and
-`std`, and drops `display` because zbmk only reads TOML suites. The CLI is unchanged: the
+`std`, and drops `display` because zbmk only reads TOML suites (the `display` feature is turned back on later, when `zbmk init` starts writing suites). The CLI is unchanged: the
 same flags and help text, without colour and typo suggestions.
 
 | | After dropping `jsonschema` | After unused features | Δ |

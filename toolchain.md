@@ -25,7 +25,7 @@ row in the pull request that adds it.
 | `serde_json` 1 | normal | JSON suites (agent mode) and the JSON report | https://github.com/serde-rs/json |
 | `sha2` 0.11 (no default features; the `oid` feature is unused) | normal | SHA-256 of the suite file, guest modules and runtime binaries | https://github.com/RustCrypto/hashes |
 | `thiserror` 2 | normal | The library's error enum | https://github.com/dtolnay/thiserror |
-| `toml` 1 (`parse`, `serde`, `std`; no `display`, zbmk does not write TOML) | normal | TOML suites (human mode, with comments) | https://github.com/toml-rs/toml |
+| `toml` 1 (`parse`, `serde`, `std`, `display`; no default features) | normal | TOML suites (human mode, with comments) and `zbmk init` writing them | https://github.com/toml-rs/toml |
 | `indoc` 2 | dev | Readable multi-line config fixtures in tests | https://github.com/dtolnay/indoc |
 
 Not used although pre-approved: `serde_with`, `strum`, `derive_more`, `bon`, `maplit` — the
