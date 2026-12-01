@@ -1,33 +1,43 @@
-//! Runs one process and measures it. The calling thread blocks in `wait4(2)`, which returns the
-//! exit status, user and system CPU time and the OS-reported peak RSS the moment the child
-//! exits, so the wall clock is not rounded to a polling interval. A sampler thread records RSS
-//! while the child runs and enforces the timeout. Separate from the runner so the process
-//! mechanics are tested with trivial commands.
+//! Runs one process and measures it.
+//!
+//! On Unix the calling thread blocks in `wait4(2)`, which returns the exit status, user and
+//! system CPU time and the OS-reported peak RSS the moment the child exits, so the wall clock
+//! is not rounded to a polling interval. On Windows the same figures come from `WaitForSingleObject`
+//! (via `Child::wait`), `GetProcessTimes` and `GetProcessMemoryInfo`, and a job object holds the
+//! process tree so a timeout can kill grandchildren. A sampler thread records RSS while the child
+//! runs and enforces the timeout. Separate from the runner so the process mechanics are tested
+//! with trivial commands.
 
 use std::io::Read;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::adapter;
 use crate::error::{Error, Result};
 use crate::sys;
 
+#[cfg(unix)]
 const NANOS_PER_SEC: u64 = 1_000_000_000;
+#[cfg(unix)]
 const NANOS_PER_MICRO: u64 = 1_000;
 /// Linux reports `ru_maxrss` in KiB; macOS reports bytes.
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 const MAXRSS_UNIT_BYTES: u64 = 1024;
 #[cfg(target_os = "macos")]
 const MAXRSS_UNIT_BYTES: u64 = 1;
+/// How long `RunningChild::stop` waits for a graceful shutdown before a hard kill.
+const GRACEFUL_STOP: Duration = Duration::from_secs(2);
+/// Poll interval while waiting for a graceful stop.
+const STOP_POLL: Duration = Duration::from_millis(20);
 
 /// Limits of one run.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
-    /// The child is killed with SIGKILL after this long.
+    /// The child is killed after this long (`SIGKILL` on Unix, `TerminateJobObject` on Windows).
     pub timeout: Duration,
     /// Interval between RSS samples.
     pub sample_interval: Duration,
@@ -42,14 +52,14 @@ pub struct Measurement {
     pub user_cpu_ns: u64,
     /// Kernel-mode CPU time of the child.
     pub sys_cpu_ns: u64,
-    /// Peak resident set size reported by the OS (`ru_maxrss`), in bytes.
+    /// Peak resident set size reported by the OS (`ru_maxrss` or `PeakWorkingSetSize`), in bytes.
     pub peak_rss_bytes: u64,
     /// Resident set size samples taken while the child ran, in bytes. Empty for runs shorter
     /// than one sample.
     pub rss_samples: Vec<u64>,
     /// Exit code, when the child exited normally.
     pub exit_code: Option<i32>,
-    /// Signal that ended the child, if any.
+    /// Signal that ended the child, if any. Always `None` on Windows.
     pub signal: Option<i32>,
     /// The child exceeded the timeout and was killed.
     pub timed_out: bool,
@@ -76,43 +86,89 @@ impl Measurement {
     }
 }
 
+/// Exit status plus CPU and peak RSS collected when the child was reaped.
+struct WaitResult {
+    exit_code: Option<i32>,
+    signal: Option<i32>,
+    user_cpu_ns: u64,
+    sys_cpu_ns: u64,
+    peak_rss_bytes: u64,
+}
+
+/// A spawned process, plus (on Windows) the job that groups it with its children.
+struct Session {
+    program: String,
+    pid: u32,
+    #[cfg(unix)]
+    unix_pid: libc::pid_t,
+    child: Child,
+    #[cfg(windows)]
+    job: Arc<crate::win::Job>,
+}
+
+impl Session {
+    fn kill_handle(&self) -> KillHandle {
+        KillHandle {
+            #[cfg(unix)]
+            pid: self.unix_pid,
+            #[cfg(windows)]
+            job: Arc::clone(&self.job),
+        }
+    }
+}
+
+/// Enough state for the sampler to kill the process tree without owning the `Child`.
+#[derive(Clone)]
+struct KillHandle {
+    #[cfg(unix)]
+    pid: libc::pid_t,
+    #[cfg(windows)]
+    job: Arc<crate::win::Job>,
+}
+
+impl KillHandle {
+    fn terminate(&self) {
+        #[cfg(unix)]
+        {
+            // SAFETY: the child leads its own process group (pid == pgid) and is not reaped yet.
+            unsafe {
+                libc::kill(-self.pid, libc::SIGKILL);
+            }
+        }
+        #[cfg(windows)]
+        {
+            self.job.terminate();
+        }
+    }
+
+    #[cfg(unix)]
+    fn signal(&self, signal: libc::c_int) {
+        // SAFETY: the child leads its own process group and is not reaped yet.
+        unsafe {
+            libc::kill(-self.pid, signal);
+        }
+    }
+}
+
 /// Runs `program` with `args` in `cwd` and measures it. Errors only when the process cannot
 /// be started or waited for; a failing or killed child is a successful measurement.
 pub fn run(program: &Path, args: &[String], cwd: &Path, limits: Limits) -> Result<Measurement> {
-    let program_name = program.display().to_string();
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        // Own process group, so a timeout kills grandchildren (a shell's children) too.
-        .process_group(0);
-
     let start = Instant::now();
-    let mut child = command.spawn().map_err(|source| Error::Spawn {
-        program: program_name.clone(),
-        source,
-    })?;
-    let child_id = child.id();
-    let pid = libc::pid_t::try_from(child_id).map_err(|_| Error::Wait {
-        program: program_name.clone(),
-        source: std::io::Error::other("process id out of range"),
-    })?;
-    let stdout = spawn_reader(child.stdout.take(), start);
-    let stderr = spawn_reader(child.stderr.take(), start);
+    let mut session = spawn_session(program, args, cwd, Stdio::null())?;
+    let stdout = spawn_reader(session.child.stdout.take(), start);
+    let stderr = spawn_reader(session.child.stderr.take(), start);
     let finished = Arc::new(AtomicBool::new(false));
     let timed_out = Arc::new(AtomicBool::new(false));
     let sampler = spawn_sampler(
-        pid,
+        session.pid,
+        session.kill_handle(),
         start,
         limits,
         Arc::clone(&finished),
         Arc::clone(&timed_out),
     );
 
-    let waited = wait(pid);
+    let waited = wait_session(&mut session);
     let wall = start.elapsed();
     finished.store(true, Ordering::SeqCst);
     let rss_samples = sampler.join().unwrap_or_default();
@@ -121,20 +177,19 @@ pub fn run(program: &Path, args: &[String], cwd: &Path, limits: Limits) -> Resul
     let ttfb_ns = stdout.first_byte_ns;
     let stdout = stdout.text;
     let stderr = stderr.text;
-    let (status, usage) = waited.map_err(|source| Error::Wait {
-        program: program_name,
+    let waited = waited.map_err(|source| Error::Wait {
+        program: session.program,
         source,
     })?;
 
-    let (exit_code, signal) = decode_status(status);
     Ok(Measurement {
         wall_ns: u64::try_from(wall.as_nanos()).unwrap_or(u64::MAX),
-        user_cpu_ns: timeval_ns(usage.ru_utime),
-        sys_cpu_ns: timeval_ns(usage.ru_stime),
-        peak_rss_bytes: u64::try_from(usage.ru_maxrss).unwrap_or(0) * MAXRSS_UNIT_BYTES,
+        user_cpu_ns: waited.user_cpu_ns,
+        sys_cpu_ns: waited.sys_cpu_ns,
+        peak_rss_bytes: waited.peak_rss_bytes,
         rss_samples,
-        exit_code,
-        signal,
+        exit_code: waited.exit_code,
+        signal: waited.signal,
         timed_out: timed_out.load(Ordering::SeqCst),
         stdout,
         stderr,
@@ -142,8 +197,124 @@ pub fn run(program: &Path, args: &[String], cwd: &Path, limits: Limits) -> Resul
     })
 }
 
+fn spawn_session(program: &Path, args: &[String], cwd: &Path, stdin: Stdio) -> Result<Session> {
+    let resolved = adapter::resolve_program(program);
+    let program_name = resolved.display().to_string();
+    let mut command = Command::new(&resolved);
+    command
+        .args(args)
+        .current_dir(cwd)
+        .stdin(stdin)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Own process group, so a timeout kills grandchildren (a shell's children) too.
+        command.process_group(0);
+    }
+    let child = command.spawn().map_err(|source| Error::Spawn {
+        program: program_name.clone(),
+        source,
+    })?;
+    let pid = child.id();
+    #[cfg(windows)]
+    {
+        let job = crate::win::Job::new().map_err(|source| Error::Spawn {
+            program: program_name.clone(),
+            source,
+        })?;
+        job.assign(&child).map_err(|source| Error::Spawn {
+            program: program_name.clone(),
+            source,
+        })?;
+        Ok(Session {
+            program: program_name,
+            pid,
+            child,
+            job,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let unix_pid = libc::pid_t::try_from(pid).map_err(|_| Error::Wait {
+            program: program_name.clone(),
+            source: std::io::Error::other("process id out of range"),
+        })?;
+        Ok(Session {
+            program: program_name,
+            pid,
+            unix_pid,
+            child,
+        })
+    }
+}
+
+fn wait_session(session: &mut Session) -> std::io::Result<WaitResult> {
+    #[cfg(unix)]
+    {
+        let (status, usage) = wait4(session.unix_pid)?;
+        let (exit_code, signal) = decode_status(status);
+        Ok(WaitResult {
+            exit_code,
+            signal,
+            user_cpu_ns: timeval_ns(usage.ru_utime),
+            sys_cpu_ns: timeval_ns(usage.ru_stime),
+            peak_rss_bytes: u64::try_from(usage.ru_maxrss).unwrap_or(0) * MAXRSS_UNIT_BYTES,
+        })
+    }
+    #[cfg(windows)]
+    {
+        let status = session.child.wait()?;
+        let resources = crate::win::process_resources(&session.child);
+        Ok(WaitResult {
+            exit_code: status.code(),
+            signal: None,
+            user_cpu_ns: resources.user_cpu_ns,
+            sys_cpu_ns: resources.sys_cpu_ns,
+            peak_rss_bytes: resources.peak_rss_bytes,
+        })
+    }
+}
+
+fn try_wait_session(session: &mut Session) -> std::io::Result<Option<WaitResult>> {
+    #[cfg(unix)]
+    {
+        match wait4_nonblocking(session.unix_pid)? {
+            Some((status, usage)) => {
+                let (exit_code, signal) = decode_status(status);
+                Ok(Some(WaitResult {
+                    exit_code,
+                    signal,
+                    user_cpu_ns: timeval_ns(usage.ru_utime),
+                    sys_cpu_ns: timeval_ns(usage.ru_stime),
+                    peak_rss_bytes: u64::try_from(usage.ru_maxrss).unwrap_or(0) * MAXRSS_UNIT_BYTES,
+                }))
+            }
+            None => Ok(None),
+        }
+    }
+    #[cfg(windows)]
+    {
+        match session.child.try_wait()? {
+            Some(status) => {
+                let resources = crate::win::process_resources(&session.child);
+                Ok(Some(WaitResult {
+                    exit_code: status.code(),
+                    signal: None,
+                    user_cpu_ns: resources.user_cpu_ns,
+                    sys_cpu_ns: resources.sys_cpu_ns,
+                    peak_rss_bytes: resources.peak_rss_bytes,
+                }))
+            }
+            None => Ok(None),
+        }
+    }
+}
+
 /// Blocks until `pid` exits and returns its raw status and resource usage.
-fn wait(pid: libc::pid_t) -> std::io::Result<(libc::c_int, libc::rusage)> {
+#[cfg(unix)]
+fn wait4(pid: libc::pid_t) -> std::io::Result<(libc::c_int, libc::rusage)> {
     loop {
         let mut status: libc::c_int = 0;
         // SAFETY: an all-zero `rusage` is a valid value of this plain C struct.
@@ -160,6 +331,27 @@ fn wait(pid: libc::pid_t) -> std::io::Result<(libc::c_int, libc::rusage)> {
     }
 }
 
+#[cfg(unix)]
+fn wait4_nonblocking(pid: libc::pid_t) -> std::io::Result<Option<(libc::c_int, libc::rusage)>> {
+    let mut status: libc::c_int = 0;
+    // SAFETY: an all-zero `rusage` is a valid value of this plain C struct.
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    // SAFETY: `pid` is our own unreaped child; both out-pointers are valid for writes.
+    let ret = unsafe { libc::wait4(pid, &mut status, libc::WNOHANG, &mut usage) };
+    if ret == 0 {
+        return Ok(None);
+    }
+    if ret == pid {
+        return Ok(Some((status, usage)));
+    }
+    let err = std::io::Error::last_os_error();
+    if err.kind() == std::io::ErrorKind::Interrupted {
+        return Ok(None);
+    }
+    Err(err)
+}
+
+#[cfg(unix)]
 fn decode_status(status: libc::c_int) -> (Option<i32>, Option<i32>) {
     if libc::WIFEXITED(status) {
         (Some(libc::WEXITSTATUS(status)), None)
@@ -170,6 +362,7 @@ fn decode_status(status: libc::c_int) -> (Option<i32>, Option<i32>) {
     }
 }
 
+#[cfg(unix)]
 fn timeval_ns(tv: libc::timeval) -> u64 {
     let secs = u64::try_from(tv.tv_sec).unwrap_or(0);
     let micros = u64::try_from(tv.tv_usec).unwrap_or(0);
@@ -217,7 +410,8 @@ fn spawn_reader<R: Read + Send + 'static>(
 
 /// Samples the child's RSS until `finished` is set, and kills it once the timeout passes.
 fn spawn_sampler(
-    pid: libc::pid_t,
+    pid: u32,
+    kill: KillHandle,
     start: Instant,
     limits: Limits,
     finished: Arc<AtomicBool>,
@@ -236,11 +430,7 @@ fn spawn_sampler(
                 && !finished.load(Ordering::SeqCst)
                 && !timed_out.swap(true, Ordering::SeqCst)
             {
-                // SAFETY: plain syscall. The child leads its own process group (pid == pgid)
-                // and is not reaped yet, because `finished` is only set after wait4 returns.
-                unsafe {
-                    libc::kill(-pid, libc::SIGKILL);
-                }
+                kill.terminate();
             }
             std::thread::sleep(limits.sample_interval);
         }
@@ -250,8 +440,7 @@ fn spawn_sampler(
 
 /// A child that stays running until [`RunningChild::stop`]. Used for HTTP guest servers.
 pub struct RunningChild {
-    program: String,
-    pid: libc::pid_t,
+    session: Session,
     start: Instant,
     finished: Arc<AtomicBool>,
     timed_out: Arc<AtomicBool>,
@@ -281,7 +470,7 @@ pub struct StoppedChild {
 
 impl RunningChild {
     /// Starts `program` with `args` in `cwd`. RSS is sampled every `sample_interval`. The
-    /// process group is killed if it runs longer than `timeout`.
+    /// process group (or Windows job) is killed if it runs longer than `timeout`.
     pub fn spawn(
         program: &Path,
         args: &[String],
@@ -289,31 +478,15 @@ impl RunningChild {
         sample_interval: Duration,
         timeout: Duration,
     ) -> Result<Self> {
-        let program_name = program.display().to_string();
-        let mut command = Command::new(program);
-        command
-            .args(args)
-            .current_dir(cwd)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0);
         let start = Instant::now();
-        let mut child = command.spawn().map_err(|source| Error::Spawn {
-            program: program_name.clone(),
-            source,
-        })?;
-        let child_id = child.id();
-        let pid = libc::pid_t::try_from(child_id).map_err(|_| Error::Wait {
-            program: program_name.clone(),
-            source: std::io::Error::other("process id out of range"),
-        })?;
+        let mut session = spawn_session(program, args, cwd, Stdio::null())?;
         let finished = Arc::new(AtomicBool::new(false));
         let timed_out = Arc::new(AtomicBool::new(false));
         let max_rss = Arc::new(AtomicU64::new(0));
         let samples = Arc::new(Mutex::new(Vec::new()));
         let sampler = spawn_live_sampler(
-            pid,
+            session.pid,
+            session.kill_handle(),
             start,
             Limits {
                 timeout,
@@ -324,17 +497,18 @@ impl RunningChild {
             Arc::clone(&max_rss),
             Arc::clone(&samples),
         );
+        let stdout = spawn_reader(session.child.stdout.take(), start);
+        let stderr = spawn_reader(session.child.stderr.take(), start);
         Ok(Self {
-            program: program_name,
-            pid,
+            session,
             start,
             finished,
             timed_out,
             max_rss,
             samples,
             sampler: Some(sampler),
-            stdout: Some(spawn_reader(child.stdout.take(), start)),
-            stderr: Some(spawn_reader(child.stderr.take(), start)),
+            stdout: Some(stdout),
+            stderr: Some(stderr),
         })
     }
 
@@ -359,12 +533,18 @@ impl RunningChild {
         (list.len(), peak)
     }
 
-    /// SIGTERM the process group, then SIGKILL if it does not exit, and wait for it.
+    /// Ask the process tree to exit, then kill it if it does not, and wait for it.
+    ///
+    /// On Unix this is `SIGTERM` then `SIGKILL`. On Windows there is no portable graceful
+    /// signal, so the job is terminated immediately.
     pub fn stop(mut self) -> Result<StoppedChild> {
-        self.signal_group(libc::SIGTERM);
-        let deadline = Instant::now() + Duration::from_secs(2);
+        #[cfg(unix)]
+        self.session.kill_handle().signal(libc::SIGTERM);
+        #[cfg(windows)]
+        self.session.kill_handle().terminate();
+        let deadline = Instant::now() + GRACEFUL_STOP;
         loop {
-            match wait_nonblocking(self.pid) {
+            match try_wait_session(&mut self.session) {
                 Ok(Some(result)) => return self.finish(Ok(result)),
                 Ok(None) => {}
                 Err(source) => return self.finish(Err(source)),
@@ -372,23 +552,14 @@ impl RunningChild {
             if Instant::now() >= deadline {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(STOP_POLL);
         }
-        self.signal_group(libc::SIGKILL);
-        self.finish(wait(self.pid))
+        self.session.kill_handle().terminate();
+        let waited = wait_session(&mut self.session);
+        self.finish(waited)
     }
 
-    fn signal_group(&self, signal: libc::c_int) {
-        // SAFETY: the child leads its own process group and is not reaped yet.
-        unsafe {
-            libc::kill(-self.pid, signal);
-        }
-    }
-
-    fn finish(
-        &mut self,
-        waited: std::io::Result<(libc::c_int, libc::rusage)>,
-    ) -> Result<StoppedChild> {
+    fn finish(&mut self, waited: std::io::Result<WaitResult>) -> Result<StoppedChild> {
         let wall = self.start.elapsed();
         self.finished.store(true, Ordering::SeqCst);
         if let Some(sampler) = self.sampler.take() {
@@ -407,25 +578,25 @@ impl RunningChild {
         let ttfb_ns = stdout.first_byte_ns;
         let stdout = stdout.text;
         let stderr = stderr.text;
-        let (status, usage) = waited.map_err(|source| Error::Wait {
-            program: self.program.clone(),
+        let waited = waited.map_err(|source| Error::Wait {
+            program: self.session.program.clone(),
             source,
         })?;
-        let (exit_code, signal) = decode_status(status);
         let rss_samples = self
             .samples
             .lock()
             .map(|guard| guard.clone())
             .unwrap_or_default();
-        let os_peak = u64::try_from(usage.ru_maxrss).unwrap_or(0) * MAXRSS_UNIT_BYTES;
         Ok(StoppedChild {
             wall_ns: u64::try_from(wall.as_nanos()).unwrap_or(u64::MAX),
-            user_cpu_ns: timeval_ns(usage.ru_utime),
-            sys_cpu_ns: timeval_ns(usage.ru_stime),
-            peak_rss_bytes: os_peak.max(self.max_rss.load(Ordering::Relaxed)),
+            user_cpu_ns: waited.user_cpu_ns,
+            sys_cpu_ns: waited.sys_cpu_ns,
+            peak_rss_bytes: waited
+                .peak_rss_bytes
+                .max(self.max_rss.load(Ordering::Relaxed)),
             rss_samples,
-            exit_code,
-            signal,
+            exit_code: waited.exit_code,
+            signal: waited.signal,
             timed_out: self.timed_out.load(Ordering::SeqCst),
             stdout,
             stderr,
@@ -434,38 +605,21 @@ impl RunningChild {
     }
 }
 
-fn wait_nonblocking(pid: libc::pid_t) -> std::io::Result<Option<(libc::c_int, libc::rusage)>> {
-    let mut status: libc::c_int = 0;
-    // SAFETY: an all-zero `rusage` is a valid value of this plain C struct.
-    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
-    // SAFETY: `pid` is our own unreaped child; both out-pointers are valid for writes.
-    let ret = unsafe { libc::wait4(pid, &mut status, libc::WNOHANG, &mut usage) };
-    if ret == 0 {
-        return Ok(None);
-    }
-    if ret == pid {
-        return Ok(Some((status, usage)));
-    }
-    let err = std::io::Error::last_os_error();
-    if err.kind() == std::io::ErrorKind::Interrupted {
-        return Ok(None);
-    }
-    Err(err)
-}
-
 impl Drop for RunningChild {
     fn drop(&mut self) {
         if self.finished.load(Ordering::SeqCst) {
             return;
         }
-        self.signal_group(libc::SIGKILL);
-        let _ = self.finish(wait(self.pid));
+        self.session.kill_handle().terminate();
+        let waited = wait_session(&mut self.session);
+        let _ = self.finish(waited);
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn spawn_live_sampler(
-    pid: libc::pid_t,
+    pid: u32,
+    kill: KillHandle,
     start: Instant,
     limits: Limits,
     finished: Arc<AtomicBool>,
@@ -488,10 +642,7 @@ fn spawn_live_sampler(
                 && !finished.load(Ordering::SeqCst)
                 && !timed_out.swap(true, Ordering::SeqCst)
             {
-                // SAFETY: the child leads its own process group and is not reaped yet.
-                unsafe {
-                    libc::kill(-pid, libc::SIGKILL);
-                }
+                kill.terminate();
             }
             std::thread::sleep(limits.sample_interval);
         }
@@ -523,9 +674,13 @@ mod tests {
         .unwrap()
     }
 
+    fn lines(text: &str) -> String {
+        text.replace("\r\n", "\n")
+    }
+
     #[test]
     fn true_exits_zero_with_a_positive_wall_time_and_peak_rss() {
-        let m = run(Path::new("true"), &[], Path::new("."), limits(TEST_TIMEOUT)).unwrap();
+        let m = sh("exit 0", TEST_TIMEOUT);
         assert_eq!(m.exit_code, Some(0));
         assert!(m.wall_ns > 0);
         assert!(m.peak_rss_bytes > 0);
@@ -535,8 +690,8 @@ mod tests {
     #[test]
     fn stdout_and_stderr_are_captured_separately() {
         let m = sh("echo out; echo err >&2; exit 3", TEST_TIMEOUT);
-        assert_eq!(m.stdout, "out\n");
-        assert_eq!(m.stderr, "err\n");
+        assert_eq!(lines(&m.stdout), "out\n");
+        assert_eq!(lines(&m.stderr), "err\n");
         assert_eq!(m.exit_code, Some(3));
         assert!(m.ttfb_ns.is_some(), "{m:?}");
         assert!(m.ttfb_ns.unwrap() <= m.wall_ns, "{m:?}");
@@ -544,7 +699,7 @@ mod tests {
 
     #[test]
     fn ttfb_is_none_when_stdout_is_empty() {
-        let m = run(Path::new("true"), &[], Path::new("."), limits(TEST_TIMEOUT)).unwrap();
+        let m = sh("exit 0", TEST_TIMEOUT);
         assert_eq!(m.stdout, "");
         assert_eq!(m.ttfb_ns, None);
     }
@@ -557,7 +712,7 @@ mod tests {
         const MIN_MS: u64 = 150;
         const MAX_MS: u64 = 800;
         let m = sh("sleep 0.2; printf x", TEST_TIMEOUT);
-        assert_eq!(m.stdout, "x");
+        assert_eq!(lines(&m.stdout), "x");
         let ttfb = m.ttfb_ns.expect("first stdout byte");
         assert!(
             ttfb >= Duration::from_millis(MIN_MS).as_nanos() as u64,
@@ -574,7 +729,7 @@ mod tests {
     fn ttfb_does_not_start_on_stderr() {
         const MIN_MS: u64 = 150;
         let m = sh("printf err >&2; sleep 0.2; printf out", TEST_TIMEOUT);
-        assert_eq!(m.stdout, "out");
+        assert_eq!(lines(&m.stdout), "out");
         assert!(m.stderr.contains("err"), "{m:?}");
         let ttfb = m.ttfb_ns.expect("first stdout byte");
         assert!(
@@ -598,7 +753,10 @@ mod tests {
     fn a_run_past_the_timeout_is_killed() {
         let m = sh("sleep 5", SHORT_TIMEOUT);
         assert!(m.timed_out);
+        #[cfg(unix)]
         assert_eq!(m.signal, Some(libc::SIGKILL));
+        #[cfg(windows)]
+        assert!(m.signal.is_none());
         assert!(m.wall_ns < Duration::from_secs(5).as_nanos() as u64);
     }
 
@@ -628,7 +786,14 @@ mod tests {
         let stopped = child.stop().unwrap();
         assert!(!stopped.timed_out);
         // SIGTERM or SIGKILL, or a zero exit if sleep handled the signal quickly.
+        // On Windows the job is terminated and peak RSS still comes from the OS.
         assert!(stopped.peak_rss_bytes > 0);
         assert!(stopped.wall_ns < Duration::from_secs(5).as_nanos() as u64);
+    }
+
+    #[test]
+    fn captured_output_normalises_crlf_from_the_child() {
+        let m = sh("printf 'a\\r\\nb\\n'", TEST_TIMEOUT);
+        assert_eq!(lines(&m.stdout), "a\nb\n");
     }
 }

@@ -1,8 +1,8 @@
 //! zbmk: a benchmark framework for any CLI. The crate root is an index; each
 //! module owns one concept. The binary (`main.rs`) parses arguments, prints and writes files.
 
-#[cfg(not(unix))]
-compile_error!("zbmk supports macOS and Linux only: it measures processes with wait4(2)");
+#[cfg(not(any(unix, windows)))]
+compile_error!("zbmk supports macOS, Linux and Windows");
 
 pub mod adapter;
 pub mod config;
@@ -19,5 +19,7 @@ pub mod stats;
 pub(crate) mod sys;
 pub mod units;
 pub mod verify;
+#[cfg(windows)]
+pub(crate) mod win;
 
 pub use error::{Error, Result};

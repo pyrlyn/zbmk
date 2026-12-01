@@ -9,12 +9,19 @@ produced the numbers, and writes an HTML report for people and a JSON report for
 ## Quick start
 
 ```sh
-mise install            # Rust 1.100.0 (+ wasm-tools, wasmtime; both optional)
-cargo build
-target/debug/zbmk run suites/cli.toml                 # needs only /bin/sh
+mise install            # pins from mise.toml: Rust 1.100.0, just, wasm-tools, wasmtime; mold on Linux
+mise exec -- cargo build
+target/debug/zbmk run suites/cli.toml                 # needs /bin/sh; on Windows, Git bash (or another sh) on PATH
 target/debug/zbmk run suites/mobile.toml              # every Wasm runtime found on PATH
 target/debug/zbmk run suites/server.toml --bin kwa=../kwa/cli/build/bin/macosArm64/releaseExecutable/kwa.kexe
 ```
+
+zbmk runs on Linux, macOS (Apple Silicon) and Windows. On Windows, suites that name
+`/bin/sh` (including `suites/cli.toml` and `suites/n2n.toml`) look up `sh` or `bash` on
+`PATH` when the Unix path is missing; install [Git for Windows](https://git-scm.com/download/win)
+or another port if you want those examples. Time, CPU and peak RSS on Windows come from
+`GetProcessTimes` and `GetProcessMemoryInfo`; a job object is used so a timeout kills the
+process tree.
 
 Reports go to `zbmk-out/<suite>-<unix-ms>.{json,html}`. The exit code is 0 when no case
 failed, 1 when a case failed verification or timed out (skipped runtimes do not fail), and 1
@@ -239,20 +246,24 @@ pyrlyn/kwa#5; Wasmer, wasm3 and WasmEdge were not installed and are skipped):
 ## Development
 
 ```sh
-just check        # cargo fmt --check, clippy -D warnings, tests
-just schema       # regenerate schema/*.json after changing the suite or report types
-just bench mobile # dev build + example suite (zbmk's own optimization does not affect results)
-just dist         # stripped LTO binary for distribution (target/dist/zbmk)
+mise install
+mise run check        # or `mise exec -- just check`: cargo fmt --check, clippy -D warnings, tests
+mise run schema       # regenerate schema/*.json after changing the suite or report types
+mise run bench -- mobile  # dev build + example suite (zbmk's own optimization does not affect results)
+mise run dist         # stripped LTO binary for distribution (target/dist/zbmk)
 ```
 
-A test fails when a committed schema is stale. CI (`.github/workflows/ci.yml`) runs fmt,
-clippy, the tests and `zbmk run suites/cli.toml` on Linux x86_64 and macOS arm64. Crates and tools, each with its reason: [`toolchain.md`](toolchain.md).
+A test fails when a committed schema is stale. CI (`.github/workflows/ci.yml`) installs tools
+with mise and runs fmt, clippy, the tests and `zbmk run suites/cli.toml` on Linux x86_64 first;
+when that job is green, macOS arm64 and Windows x86_64 run in parallel. Crates and tools, each with its reason: [`toolchain.md`](toolchain.md).
 What fills `target/` and what shrinks it, including the effect of dropping `jsonschema`:
 [`docs/TARGET_SIZE.md`](docs/TARGET_SIZE.md).
 
 ## Limitations (first version)
 
-- macOS and Linux only (`wait4(2)`, process groups); Windows does not compile.
+- Windows suites that use `/bin/sh` need a Unix shell on `PATH` (Git for Windows is enough).
+  Process groups are job objects; there is no `SIGTERM` equivalent, so a stop or timeout
+  terminates the job.
 - Each invoke run is a new process, so micro-benchmark "latency" includes process start,
   module load and (except Wasmtime AOT, which precompiles to `.cwasm` once) compilation.
   There is no in-process (embedding API) mode yet.

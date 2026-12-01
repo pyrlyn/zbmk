@@ -147,6 +147,8 @@ mod tests {
 
     #[test]
     fn timeout_and_signal_fail() {
+        /// POSIX SIGKILL. libc does not define this constant on Windows.
+        const SIGKILL: i32 = 9;
         let expect = Expect::default();
         let timed_out = Measurement {
             timed_out: true,
@@ -154,7 +156,7 @@ mod tests {
         };
         assert_eq!(check(&expect, &timed_out).unwrap_err(), "timed out");
         let killed = Measurement {
-            signal: Some(libc::SIGKILL),
+            signal: Some(SIGKILL),
             exit_code: None,
             ..Measurement::default()
         };

@@ -291,8 +291,13 @@ mod tests {
     #[test]
     fn committed_report_schema_is_current() {
         let fresh = schema_text(&report_schema().unwrap()).unwrap();
+        assert!(
+            !fresh.contains('\r'),
+            "schema_text must use Unix newlines so the committed file stays stable"
+        );
         assert_eq!(
-            fresh, COMMITTED_SCHEMA,
+            crate::config::normalize_newlines(&fresh),
+            crate::config::normalize_newlines(COMMITTED_SCHEMA),
             "run `cargo run -- schema --report --write {REPORT_SCHEMA_PATH}`"
         );
     }

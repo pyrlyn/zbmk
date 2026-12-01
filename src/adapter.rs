@@ -204,7 +204,7 @@ pub fn serve_command_line(
 /// against `base_dir`.
 pub fn build(config: &RuntimeConfig, base_dir: &Path) -> Box<dyn Runtime> {
     let resolve = |program: &str| {
-        if program.contains(std::path::MAIN_SEPARATOR) && Path::new(program).is_relative() {
+        if is_relative_path_spec(program) {
             base_dir.join(program).display().to_string()
         } else {
             program.to_owned()
@@ -238,28 +238,122 @@ pub fn build(config: &RuntimeConfig, base_dir: &Path) -> Box<dyn Runtime> {
     }
 }
 
+/// Well-known Unix bindir prefixes. On Windows a missing path under one of these is
+/// looked up as the file name on `PATH`, so a suite that names `/bin/sh` still runs
+/// when Git for Windows (or another port) is installed.
+#[cfg(windows)]
+const UNIX_BIN_PREFIXES: &[&str] = &["/bin/", "/usr/bin/", "/usr/local/bin/"];
+
+/// True when `spec` names a path (absolute, rooted, or with a separator), not a bare
+/// `PATH` name. Suite files use `/` on every OS, so a forward slash counts as a
+/// separator on Windows too.
+pub fn is_path_spec(spec: &str) -> bool {
+    let path = Path::new(spec);
+    path.is_absolute() || path.has_root() || spec.contains('/') || spec.contains('\\')
+}
+
+/// A relative path in a suite, to be resolved against the suite directory.
+fn is_relative_path_spec(spec: &str) -> bool {
+    is_path_spec(spec) && !Path::new(spec).is_absolute() && !Path::new(spec).has_root()
+}
+
+/// Resolves `program` to a path that `Command::new` can spawn. When the path is missing,
+/// [`find_executable`] is tried, including the Windows `/bin/sh` fallback.
+pub fn resolve_program(program: &Path) -> PathBuf {
+    find_executable_path(program).unwrap_or_else(|| program.to_path_buf())
+}
+
+fn find_executable_path(program: &Path) -> Option<PathBuf> {
+    program.to_str().and_then(find_executable)
+}
+
 /// Finds `program`: a path is checked as is, a bare name is searched on `PATH`.
+/// On Windows, a missing `/bin/sh` (or another well-known Unix bindir path) is looked
+/// up on `PATH`, and bare names are tried with each `PATHEXT` suffix.
 pub fn find_executable(program: &str) -> Option<PathBuf> {
     if program.is_empty() {
         return None;
     }
     let candidate = Path::new(program);
-    if program.contains(std::path::MAIN_SEPARATOR) {
-        return is_executable(candidate).then(|| candidate.to_path_buf());
+    if is_path_spec(program) {
+        if is_executable(candidate) {
+            return Some(candidate.to_path_buf());
+        }
+        return unix_bin_fallback(program);
     }
+    search_path(program)
+}
+
+#[cfg(windows)]
+fn unix_bin_name(program: &str) -> Option<&str> {
+    UNIX_BIN_PREFIXES
+        .iter()
+        .find_map(|prefix| program.strip_prefix(prefix))
+        .filter(|name| !name.is_empty() && !name.contains('/') && !name.contains('\\'))
+}
+
+#[cfg(windows)]
+fn unix_bin_fallback(program: &str) -> Option<PathBuf> {
+    search_path(unix_bin_name(program)?)
+}
+
+#[cfg(not(windows))]
+fn unix_bin_fallback(_program: &str) -> Option<PathBuf> {
+    None
+}
+
+fn search_path(program: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(program))
-        .find(|full| is_executable(full))
+    std::env::split_paths(&path).find_map(|dir| {
+        path_candidates(&dir, program)
+            .into_iter()
+            .find(|full| is_executable(full))
+    })
+}
+
+fn path_candidates(dir: &Path, program: &str) -> Vec<PathBuf> {
+    #[cfg(not(windows))]
+    {
+        vec![dir.join(program)]
+    }
+    #[cfg(windows)]
+    {
+        let mut out = vec![dir.join(program)];
+        if Path::new(program).extension().is_none() {
+            for ext in pathext() {
+                let mut name = String::from(program);
+                name.push_str(&ext);
+                out.push(dir.join(name));
+            }
+        }
+        out
+    }
+}
+
+#[cfg(windows)]
+fn pathext() -> Vec<String> {
+    std::env::var("PATHEXT")
+        .unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".to_owned())
+        .split(';')
+        .map(|ext| ext.trim().to_owned())
+        .filter(|ext| !ext.is_empty())
+        .collect()
 }
 
 fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    /// Any of the user, group or other execute bits.
-    const EXECUTE_BITS: u32 = 0o111;
-    std::fs::metadata(path)
-        .map(|meta| meta.is_file() && meta.permissions().mode() & EXECUTE_BITS != 0)
-        .unwrap_or(false)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        /// Any of the user, group or other execute bits.
+        const EXECUTE_BITS: u32 = 0o111;
+        std::fs::metadata(path)
+            .map(|meta| meta.is_file() && meta.permissions().mode() & EXECUTE_BITS != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
 }
 
 #[cfg(test)]
@@ -373,15 +467,42 @@ mod tests {
             ..builtin_runtimes()[RuntimeKind::WASM.len() - 1].clone()
         };
         let adapter = build(&config, Path::new("/suites"));
-        assert_eq!(adapter.program(), "/suites/bin/kwa");
+        assert_eq!(
+            Path::new(adapter.program()),
+            Path::new("/suites").join("bin/kwa").as_path()
+        );
     }
 
     #[test]
     fn find_executable_locates_sh_on_path_and_rejects_missing_names() {
         assert!(find_executable("sh").is_some());
+        assert!(
+            find_executable("/bin/sh").is_some(),
+            "/bin/sh must resolve on Unix and, on Windows, via PATH"
+        );
         assert!(find_executable("zbmk-definitely-missing-binary").is_none());
         assert!(find_executable("/nonexistent/sh").is_none());
         assert!(find_executable("").is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn find_executable_uses_pathext_for_bare_names() {
+        assert_eq!(unix_bin_name("/bin/sh"), Some("sh"));
+        assert_eq!(unix_bin_name("/usr/bin/echo"), Some("echo"));
+        assert_eq!(unix_bin_name("/usr/local/bin/bash"), Some("bash"));
+        assert_eq!(unix_bin_name("/nonexistent/sh"), None);
+        assert!(
+            find_executable("cmd").is_some(),
+            "cmd.exe must be found through PATHEXT"
+        );
+    }
+
+    #[test]
+    fn forward_slash_relative_paths_are_resolved_against_the_suite_directory() {
+        assert!(is_relative_path_spec("bin/kwa"));
+        assert!(!is_relative_path_spec("kwa"));
+        assert!(!is_relative_path_spec("/bin/sh"));
     }
 
     #[test]

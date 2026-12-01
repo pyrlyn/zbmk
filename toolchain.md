@@ -9,7 +9,7 @@ row in the pull request that adds it.
 | --- | --- | --- | --- |
 | Rust 1.100.0 (rustfmt, clippy) | mise (`mise.toml`); CI reads the same pin | Builds and tests zbmk | https://github.com/rust-lang/rust |
 | mold 3.0.0 | mise, Linux only | Faster Linux linking; turned on by `mise.toml` `[env]` only where installed | https://github.com/rui314/mold |
-| just | mise (global) | Task runner (`Justfile`) | https://github.com/casey/just |
+| just 1.59.0 | mise (`mise.toml`); `mise run` forwards to the `Justfile` recipes | Task runner (`Justfile`) | https://github.com/casey/just |
 | wasm-tools 1.263.0 | mise | `just guests`: rebuilds `guests/*.wasm` from `.wat`; not needed to build or test zbmk | https://github.com/bytecodealliance/wasm-tools |
 | wasmtime 50.0.1 | mise (optional) | A runtime for the example suites; zbmk skips any runtime it cannot find | https://github.com/bytecodealliance/wasmtime |
 
@@ -37,5 +37,5 @@ mode with comments, and the maintained YAML crates add a dependency for no new c
 | Action | Why here | Source |
 | --- | --- | --- |
 | `actions/checkout` v7.0.1 | Checks the repository out | https://github.com/actions/checkout |
-| `jdx/mise-action` v5.3.0 | Installs the Rust pinned in `mise.toml` | https://github.com/jdx/mise-action |
+| `jdx/mise-action` v5.3.0 | Installs every tool pinned in `mise.toml`; later CI steps run under `mise exec` | https://github.com/jdx/mise-action |
 | `Swatinem/rust-cache` v2.9.2 | Caches `~/.cargo` and `target/` between runs | https://github.com/Swatinem/rust-cache |
