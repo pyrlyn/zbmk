@@ -955,11 +955,16 @@ pub fn suite_schema() -> Result<serde_json::Value> {
     Ok(value)
 }
 
-/// Pretty-printed schema text with a trailing newline, as committed in the repository.
+/// Pretty-printed schema text with a trailing Unix newline, as committed in the repository.
 pub fn schema_text(value: &serde_json::Value) -> Result<String> {
     serde_json::to_string_pretty(value)
-        .map(|text| text + "\n")
+        .map(|text| format!("{}\n", text.replace("\r\n", "\n").trim_end()))
         .map_err(Error::Serialize)
+}
+
+/// Compare committed text without depending on the checkout's line endings.
+pub fn normalize_newlines(text: &str) -> String {
+    text.replace("\r\n", "\n")
 }
 
 /// Lowercase hex SHA-256 of `bytes`.
@@ -1003,8 +1008,13 @@ mod tests {
     #[test]
     fn committed_suite_schema_is_current() {
         let fresh = schema_text(&suite_schema().unwrap()).unwrap();
+        assert!(
+            !fresh.contains('\r'),
+            "schema_text must use Unix newlines so the committed file stays stable"
+        );
         assert_eq!(
-            fresh, COMMITTED_SCHEMA,
+            normalize_newlines(&fresh),
+            normalize_newlines(COMMITTED_SCHEMA),
             "run `cargo run -- schema --write {SUITE_SCHEMA_PATH}`"
         );
     }

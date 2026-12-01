@@ -185,10 +185,11 @@ fn worker(
                 .stdout
                 .take()
                 .ok_or_else(|| "n2n stdio node has no stdout".to_owned())?;
+            #[cfg(unix)]
             set_nonblocking(&stdout)?;
             let mut session = StdioSession {
                 stdin: &mut stdin,
-                stdout,
+                stdout: PollingStdout { inner: stdout },
             };
             play_script(settings, &mut session, timeout, &mut local);
             drop(stdin);
@@ -217,7 +218,31 @@ enum ExchangeErr {
 
 struct StdioSession<'a> {
     stdin: &'a mut dyn Write,
-    stdout: std::process::ChildStdout,
+    stdout: PollingStdout,
+}
+
+/// Reads a child pipe, returning `WouldBlock` when no data is ready so the n2n
+/// deadline loop can stop without hanging. On Unix the pipe is set non-blocking;
+/// on Windows `SetNamedPipeHandleState(PIPE_NOWAIT)` is rejected on anonymous
+/// pipes, so we peek first.
+struct PollingStdout {
+    inner: std::process::ChildStdout,
+}
+
+impl Read for PollingStdout {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        #[cfg(windows)]
+        {
+            match crate::win::pipe_bytes_available(&self.inner)? {
+                None => return Ok(0),
+                Some(0) => {
+                    return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock));
+                }
+                Some(_) => {}
+            }
+        }
+        self.inner.read(buf)
+    }
 }
 
 impl Session for TcpStream {

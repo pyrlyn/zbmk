@@ -22,12 +22,12 @@ const PROCESS_VM_READ: u32 = 0x0010;
 const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
 /// Kill every process in the job when the last handle to the job is closed.
 const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
-/// `SetNamedPipeHandleState` mode: reads return immediately when the pipe is empty.
-const PIPE_NOWAIT: u32 = 1;
 /// `RtlGetVersion` success status.
 const STATUS_SUCCESS: i32 = 0;
 /// Windows 11 starts at NT build 22000.
 const WINDOWS_11_BUILD: u32 = 22_000;
+/// `ERROR_BROKEN_PIPE`: the writer has closed the pipe.
+const ERROR_BROKEN_PIPE: i32 = 109;
 /// `RegOpenKeyExW` access: read.
 const KEY_READ: u32 = 0x20019;
 /// Registry path for the first logical processor's marketing name, under `HKEY_LOCAL_MACHINE`.
@@ -139,16 +139,18 @@ unsafe extern "system" {
         info: *const core::ffi::c_void,
         length: u32,
     ) -> i32;
-    fn SetNamedPipeHandleState(
-        pipe: RawHandle,
-        mode: *const u32,
-        max_collection: *const u32,
-        collect_timeout: *const u32,
-    ) -> i32;
     fn GlobalMemoryStatusEx(status: *mut MemoryStatusEx) -> i32;
     fn GetLogicalProcessorInformation(
         buffer: *mut SystemLogicalProcessorInformation,
         returned_length: *mut u32,
+    ) -> i32;
+    fn PeekNamedPipe(
+        pipe: RawHandle,
+        buffer: *mut u8,
+        buffer_size: u32,
+        bytes_read: *mut u32,
+        total_available: *mut u32,
+        bytes_left: *mut u32,
     ) -> i32;
 }
 
@@ -495,18 +497,28 @@ fn physical_cores() -> Option<usize> {
     if cores == 0 { None } else { Some(cores) }
 }
 
-/// Makes a pipe end non-blocking so `n2n` can poll it with a deadline.
-pub fn set_pipe_nonblocking(pipe: &impl AsRawHandle) -> Result<(), String> {
-    let mode = PIPE_NOWAIT;
-    // SAFETY: `pipe` is a live anonymous pipe we own; `PIPE_NOWAIT` is a valid mode.
-    let ok =
-        unsafe { SetNamedPipeHandleState(pipe.as_raw_handle(), &mode, ptr::null(), ptr::null()) };
+/// How many bytes are waiting on an anonymous pipe, without consuming them.
+/// `None` means the writer has closed the pipe (EOF).
+pub fn pipe_bytes_available(pipe: &impl AsRawHandle) -> std::io::Result<Option<u32>> {
+    let mut available = 0_u32;
+    // SAFETY: `pipe` is a live pipe we own; a null buffer with a valid available
+    // out-parameter is the documented way to query the queued length.
+    let ok = unsafe {
+        PeekNamedPipe(
+            pipe.as_raw_handle(),
+            ptr::null_mut(),
+            0,
+            ptr::null_mut(),
+            &mut available,
+            ptr::null_mut(),
+        )
+    };
     if ok == 0 {
-        Err(format!(
-            "SetNamedPipeHandleState: {}",
-            std::io::Error::last_os_error()
-        ))
-    } else {
-        Ok(())
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(ERROR_BROKEN_PIPE) {
+            return Ok(None);
+        }
+        return Err(err);
     }
+    Ok(Some(available))
 }
