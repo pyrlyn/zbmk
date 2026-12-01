@@ -21,11 +21,26 @@
           "description": "What a correct run prints and returns."
         },
         "export": {
-          "description": "Exported function to call. Required on Wasm runtimes.",
+          "description": "Exported function to call. Required on Wasm `invoke` benchmarks.",
           "type": [
             "string",
             "null"
           ]
+        },
+        "kind": {
+          "$ref": "#/$defs/BenchmarkKind",
+          "description": "What this benchmark does."
+        },
+        "load": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LoadSettings"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Settings for `kind = \"http_load\"`. Defaults apply when this is omitted."
         },
         "module": {
           "description": "Wasm module (relative to the suite file). Required on Wasm runtimes.",
@@ -88,6 +103,41 @@
       ],
       "type": "object"
     },
+    "BenchmarkKind": {
+      "description": "What one benchmark does.",
+      "oneOf": [
+        {
+          "const": "invoke",
+          "description": "Call an exported function (or run a CLI template). The default.",
+          "type": "string"
+        },
+        {
+          "const": "http_load",
+          "description": "Start the module as an HTTP server and measure sustained load.",
+          "type": "string"
+        }
+      ]
+    },
+    "DeclaredStatus": {
+      "description": "Declared availability of a runtime, used before probing the machine.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Probe the binary (and optional target); the default.",
+          "type": "string"
+        },
+        {
+          "const": "pending",
+          "description": "Not implemented yet; every case is recorded as pending with `reason`.",
+          "type": "string"
+        },
+        {
+          "const": "unavailable",
+          "description": "Cannot be used, even if a binary is present; every case is unavailable with `reason`.",
+          "type": "string"
+        }
+      ]
+    },
     "Expect": {
       "additionalProperties": false,
       "description": "Expected result of every run. A mismatch fails the case.",
@@ -120,6 +170,55 @@
       },
       "type": "object"
     },
+    "LoadSettings": {
+      "additionalProperties": false,
+      "description": "Settings of an `http_load` benchmark.",
+      "properties": {
+        "concurrency": {
+          "default": [
+            1,
+            8,
+            32,
+            128
+          ],
+          "description": "Concurrent connections. Empty means [`LOAD_CONCURRENCY`].",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "duration_ms": {
+          "default": 5000,
+          "description": "Measurement duration of each concurrency level, in milliseconds.",
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "expected_body": {
+          "description": "If set, the response body must contain this text.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expected_status": {
+          "default": 200,
+          "description": "Expected HTTP status.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "default": "/",
+          "description": "Request path.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "MatchMode": {
       "description": "How expected output is compared with the actual output.",
       "oneOf": [
@@ -144,6 +243,44 @@
           "type": "string"
         }
       ]
+    },
+    "MissingStatus": {
+      "description": "Status used when the runtime executable is not found and `status` is `auto`.",
+      "oneOf": [
+        {
+          "enum": [
+            "unavailable"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "pending",
+          "description": "Use this for a runtime that is expected soon (for example kwa register bytecode).",
+          "type": "string"
+        }
+      ]
+    },
+    "PrecompileConfig": {
+      "additionalProperties": false,
+      "description": "Ahead-of-time compile step run once per module, before the measured invocations.",
+      "properties": {
+        "args": {
+          "description": "Arguments passed to the runtime binary to compile the module. Placeholders:\n`{module}`, `{output}`. Example: `[\"compile\", \"-o\", \"{output}\", \"{module}\"]`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "output_ext": {
+          "description": "Filename suffix of the artifact, including the dot (for example `.cwasm`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "output_ext",
+        "args"
+      ],
+      "type": "object"
     },
     "Profile": {
       "description": "What a suite is tuned for; decides which metrics the report puts first.",
@@ -222,6 +359,17 @@
           },
           "type": "array"
         },
+        "group": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeGroup"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Column group in comparison tables (`compiled` or `non_compiled`)."
+        },
         "kind": {
           "$ref": "#/$defs/RuntimeKind",
           "description": "The adapter."
@@ -230,12 +378,52 @@
           "description": "Unique name used in reports and in `benchmarks[].runtimes`.",
           "type": "string"
         },
+        "on_missing": {
+          "$ref": "#/$defs/MissingStatus",
+          "description": "Status used when the executable is not found and `status` is `auto`."
+        },
+        "precompile": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PrecompileConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional ahead-of-time compile step (Wasmtime `.cwasm` and similar)."
+        },
+        "reason": {
+          "description": "Why this runtime is pending or unavailable. Copied into the report.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "require_target": {
+          "description": "If set, the runtime is unavailable unless `program run --target <value>` is accepted\n(used to detect Wasmtime Pulley).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "serve_args": {
+          "description": "Command used to start an HTTP server for `http_load` benchmarks. Placeholders:\n`{addr}`, `{module}`. Empty means the kind's default (`wasmtime serve --addr {addr}`\nplus `args` and the module). A kind without a default cannot serve.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "size_path": {
           "description": "File whose size is reported as the runtime's binary size, when `binary` is a shim.",
           "type": [
             "string",
             "null"
           ]
+        },
+        "status": {
+          "$ref": "#/$defs/DeclaredStatus",
+          "description": "Forced status. The default `auto` probes the machine."
         },
         "version_args": {
           "description": "Arguments that print the version. Defaults to `--version`; empty skips the probe\n(`kwa` has no version flag, so its binary hash identifies it).",
@@ -253,6 +441,21 @@
         "kind"
       ],
       "type": "object"
+    },
+    "RuntimeGroup": {
+      "description": "How a runtime is grouped in side-by-side comparison tables.",
+      "oneOf": [
+        {
+          "const": "compiled",
+          "description": "Ahead-of-time compiled native code (Wasmtime AOT, kwa AOT).",
+          "type": "string"
+        },
+        {
+          "const": "non_compiled",
+          "description": "Interpreters (Wasmtime Pulley, kwa stock or register bytecode).",
+          "type": "string"
+        }
+      ]
     },
     "RuntimeKind": {
       "description": "Which adapter turns a benchmark into a command line.",

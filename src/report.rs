@@ -6,13 +6,13 @@ use std::collections::BTreeMap;
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
 
-use crate::config::{Profile, RunSettings, RuntimeKind};
+use crate::config::{Profile, RunSettings, RuntimeGroup, RuntimeKind};
 use crate::error::{Error, Result};
 use crate::provenance::{BuildInfo, HostInfo};
 use crate::stats::Summary;
 
 /// Version of the report layout; bumped on an incompatible change.
-pub const REPORT_FORMAT_VERSION: u32 = 1;
+pub const REPORT_FORMAT_VERSION: u32 = 2;
 /// `$id` written into the generated report schema.
 pub const REPORT_SCHEMA_ID: &str =
     "https://raw.githubusercontent.com/pyrlyn/zbmk/main/schema/zbmk-report.schema.json";
@@ -56,12 +56,17 @@ pub struct ToolInfo {
     pub version: Option<String>,
 }
 
-/// Whether a runtime could be used.
+/// Whether a runtime could be used. Always written for every configured runtime; a
+/// config is never silently omitted from the report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Availability {
-    Available,
-    Skipped,
+    /// Present and usable on this machine.
+    Ok,
+    /// Expected, but not implemented yet (for example kwa AOT / T17).
+    Pending,
+    /// Not usable here (missing binary, missing target, missing WASI, ...).
+    Unavailable,
 }
 
 /// A runtime and what identifies it.
@@ -74,7 +79,10 @@ pub struct RuntimeInfo {
     /// Resolved executable.
     pub path: Option<String>,
     pub status: Availability,
-    /// Why it was skipped, or a caveat (for example a shim whose size is not the runtime's).
+    /// Column group in comparison tables, when the suite set one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<RuntimeGroup>,
+    /// Why it is pending or unavailable, or a caveat (for example a shim whose size is not the runtime's).
     pub note: Option<String>,
     pub version: Option<String>,
     pub binary_sha256: Option<String>,
@@ -90,8 +98,10 @@ pub enum CaseStatus {
     Ok,
     /// A run failed verification, timed out or could not start.
     Failed,
-    /// Not run: the runtime is missing or cannot run this benchmark.
-    Skipped,
+    /// Not run: the runtime or this case is not implemented yet.
+    Pending,
+    /// Not run: the runtime or this case cannot be used on this machine.
+    Unavailable,
 }
 
 /// One benchmark on one runtime.
@@ -112,6 +122,34 @@ pub struct CaseResult {
     pub metrics: Option<Metrics>,
     /// Every measured run.
     pub runs: Vec<RunRecord>,
+    /// Sustained-load results; present for a successful `http_load` case.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub load: Option<LoadResult>,
+}
+
+/// Sustained HTTP load against one runtime.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct LoadResult {
+    /// URL that was requested, for example `http://127.0.0.1:8080/`.
+    pub url: String,
+    /// One entry per concurrency level, in suite order.
+    pub levels: Vec<LoadLevel>,
+}
+
+/// One concurrency level of an HTTP load.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct LoadLevel {
+    pub concurrency: u32,
+    /// Actual measurement window, in milliseconds.
+    pub duration_ms: u64,
+    pub requests: u64,
+    pub ok: u64,
+    pub failed: u64,
+    pub rps: f64,
+    /// Request latency; `null` when no request succeeded.
+    pub latency_ns: Option<crate::stats::Summary>,
+    /// Peak RSS of the server process during this level, in bytes.
+    pub peak_rss_bytes: u64,
 }
 
 /// Raw numbers of one run.
@@ -163,7 +201,8 @@ pub struct RssSampled {
 pub struct Totals {
     pub ok: usize,
     pub failed: usize,
-    pub skipped: usize,
+    pub pending: usize,
+    pub unavailable: usize,
 }
 
 impl Report {

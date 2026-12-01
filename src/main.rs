@@ -9,7 +9,7 @@ use anyhow::{Context, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 
 use zbmk::config::{self, SUITE_SCHEMA_PATH};
-use zbmk::report::{self, CaseStatus, REPORT_SCHEMA_PATH, Report};
+use zbmk::report::{self, Availability, CaseStatus, REPORT_SCHEMA_PATH, Report};
 use zbmk::runner::{self, Event, Options};
 use zbmk::units::{bytes, duration, rate};
 use zbmk::{html, provenance};
@@ -201,7 +201,16 @@ fn sanitize(name: &str) -> String {
 
 fn print_event(event: &Event<'_>) {
     match event {
-        Event::RuntimeSkipped { name, note } => println!("skip  {name}: {note}"),
+        Event::RuntimeNotRun { info } => println!(
+            "{:<5} {}: {}",
+            match info.status {
+                Availability::Pending => "pend",
+                Availability::Unavailable => "unav",
+                Availability::Ok => "skip",
+            },
+            info.name,
+            info.note.as_deref().unwrap_or_default()
+        ),
         Event::RuntimeReady { info } => println!(
             "use   {}: {} ({})",
             info.name,
@@ -240,7 +249,8 @@ fn print_summary(report: &Report) {
         let status = match case.status {
             CaseStatus::Ok => "ok",
             CaseStatus::Failed => "FAILED",
-            CaseStatus::Skipped => "skipped",
+            CaseStatus::Pending => "pending",
+            CaseStatus::Unavailable => "unavail",
         };
         let cold = case
             .cold_start
@@ -269,7 +279,7 @@ fn print_summary(report: &Report) {
         }
     }
     println!(
-        "\n{} ok, {} failed, {} skipped",
-        report.totals.ok, report.totals.failed, report.totals.skipped
+        "\n{} ok, {} failed, {} pending, {} unavailable",
+        report.totals.ok, report.totals.failed, report.totals.pending, report.totals.unavailable
     );
 }

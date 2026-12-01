@@ -4,10 +4,10 @@
 use std::fmt::Write as _;
 
 use crate::config::Profile;
+use crate::config::RuntimeGroup;
 use crate::report::{Availability, CaseResult, CaseStatus, Report};
-use crate::units::{bytes, duration, rate};
+use crate::units::{bytes, duration};
 
-const PERCENT: f64 = 100.0;
 const STYLE: &str = "\
 body{font:14px/1.45 system-ui,-apple-system,sans-serif;margin:2rem auto;max-width:1200px;\
 padding:0 1rem;color:#1d2433;background:#fafbfc}\
@@ -32,11 +32,12 @@ pub fn render(report: &Report) -> String {
     let _ = write!(
         out,
         "<h1>zbmk: {title}</h1><p class=\"muted\">profile <b>{}</b> · {} ok · {} failed · \
-         {} skipped</p>",
+         {} pending · {} unavailable</p>",
         profile_name(report.suite.profile),
         report.totals.ok,
         report.totals.failed,
-        report.totals.skipped
+        report.totals.pending,
+        report.totals.unavailable
     );
     if let Some(description) = &report.suite.description {
         let _ = write!(out, "<p>{}</p>", escape(description));
@@ -54,7 +55,7 @@ pub fn render(report: &Report) -> String {
             .iter()
             .filter(|case| case.benchmark == name)
             .collect();
-        benchmark_table(&mut out, report.suite.profile, name, &cases);
+        benchmark_table(&mut out, report, name, &cases);
     }
     provenance(&mut out, report);
     out.push_str("</body></html>\n");
@@ -74,15 +75,13 @@ fn runtimes_table(out: &mut String, report: &Report) {
          <th>Binary size</th><th>Path</th><th>Note</th></tr>",
     );
     for runtime in &report.runtimes {
-        let (class, status) = match runtime.status {
-            Availability::Available => ("ok", "available"),
-            Availability::Skipped => ("skipped", "skipped"),
-        };
+        let (class, status) = availability_label(runtime.status);
         let _ = write!(
             out,
-            "<tr><td>{}</td><td class=\"{class}\">{status}</td><td>{}</td><td>{}</td>\
+            "<tr><td>{}{}</td><td class=\"{class}\">{status}</td><td>{}</td><td>{}</td>\
              <td><code>{}</code></td><td>{}</td></tr>",
             escape(&runtime.name),
+            group_suffix(runtime.group),
             escape(runtime.version.as_deref().unwrap_or("—")),
             runtime
                 .binary_size_bytes
@@ -94,113 +93,198 @@ fn runtimes_table(out: &mut String, report: &Report) {
     out.push_str("</table>");
 }
 
-fn benchmark_table(out: &mut String, profile: Profile, name: &str, cases: &[&CaseResult]) {
-    let fastest = cases
-        .iter()
-        .filter_map(|case| case.metrics.as_ref().map(|m| m.wall_ns.mean))
-        .fold(f64::INFINITY, f64::min);
-    let _ = write!(
-        out,
-        "<h2>{}</h2><table><tr><th>Runtime</th><th>Status</th>",
-        escape(name)
-    );
-    let headers: &[&str] = match profile {
-        Profile::Server => &[
-            "Mean",
-            "p50",
-            "p95",
-            "p99",
-            "Stddev",
-            "Throughput",
-            "CPU %",
-            "Cores",
-            "Peak RSS",
-            "Cold start",
-            "Relative",
-        ],
-        Profile::Mobile => &[
-            "Cold start",
-            "Peak RSS (p50)",
-            "Peak RSS (max)",
-            "Sampled RSS (mean)",
-            "Mean",
-            "p95",
-            "CPU %",
-            "Relative",
-        ],
-    };
-    for header in headers {
-        let _ = write!(out, "<th>{header}</th>");
+fn availability_label(status: Availability) -> (&'static str, &'static str) {
+    match status {
+        Availability::Ok => ("ok", "ok"),
+        Availability::Pending => ("pending", "pending"),
+        Availability::Unavailable => ("unavailable", "unavailable"),
     }
-    out.push_str("</tr>");
-    for case in cases {
-        let (class, status) = match case.status {
-            CaseStatus::Ok => ("ok", "ok"),
-            CaseStatus::Failed => ("failed", "failed"),
-            CaseStatus::Skipped => ("skipped", "skipped"),
-        };
-        let _ = write!(
-            out,
-            "<tr><td title=\"{}\">{}</td><td class=\"{class}\">{status}</td>",
-            escape(&case.command.join(" ")),
-            escape(&case.runtime)
-        );
-        let cold = case
-            .cold_start
-            .map_or_else(|| "—".to_owned(), |run| duration(run.wall_ns as f64));
-        match &case.metrics {
-            Some(m) => {
-                let width = if m.wall_ns.mean > 0.0 {
-                    (fastest / m.wall_ns.mean * PERCENT).clamp(1.0, PERCENT)
-                } else {
-                    PERCENT
-                };
-                let relative = format!(
-                    "<div class=\"bar\" style=\"width:{width:.0}%\"></div>{:.2}×",
-                    m.wall_ns.mean / fastest
-                );
-                let cells: Vec<String> = match profile {
-                    Profile::Server => vec![
-                        duration(m.wall_ns.mean),
-                        duration(m.wall_ns.p50),
-                        duration(m.wall_ns.p95),
-                        duration(m.wall_ns.p99),
-                        duration(m.wall_ns.stddev),
-                        rate(m.throughput_per_s),
-                        format!("{:.0}", m.cpu_percent.mean),
-                        format!("{:.2}", m.cores_used_mean),
-                        bytes(m.peak_rss_bytes.max),
-                        cold,
-                        relative,
-                    ],
-                    Profile::Mobile => vec![
-                        cold,
-                        bytes(m.peak_rss_bytes.p50),
-                        bytes(m.peak_rss_bytes.max),
-                        m.rss_sampled
-                            .map_or_else(|| "—".to_owned(), |s| bytes(s.mean_bytes)),
-                        duration(m.wall_ns.mean),
-                        duration(m.wall_ns.p95),
-                        format!("{:.0}", m.cpu_percent.mean),
-                        relative,
-                    ],
-                };
-                for cell in cells {
-                    let _ = write!(out, "<td>{cell}</td>");
-                }
+}
+
+fn case_status_label(status: CaseStatus) -> (&'static str, &'static str) {
+    match status {
+        CaseStatus::Ok => ("ok", "ok"),
+        CaseStatus::Failed => ("failed", "failed"),
+        CaseStatus::Pending => ("pending", "pending"),
+        CaseStatus::Unavailable => ("unavailable", "unavailable"),
+    }
+}
+
+fn group_name(group: RuntimeGroup) -> &'static str {
+    match group {
+        RuntimeGroup::Compiled => "Compiled",
+        RuntimeGroup::NonCompiled => "Non-compiled",
+    }
+}
+
+fn group_suffix(group: Option<RuntimeGroup>) -> String {
+    match group {
+        Some(group) => format!(" <span class=\"muted\">({})</span>", group_name(group)),
+        None => String::new(),
+    }
+}
+
+fn benchmark_table(out: &mut String, report: &Report, name: &str, cases: &[&CaseResult]) {
+    let _ = report.suite.profile;
+    let _ = write!(out, "<h2>{}</h2><table>", escape(name));
+    if cases
+        .iter()
+        .any(|case| runtime_group(report, case).is_some())
+    {
+        out.push_str("<tr><th></th>");
+        let mut index = 0;
+        while index < cases.len() {
+            let group = runtime_group(report, cases[index]);
+            let mut span = 1;
+            while index + span < cases.len() && runtime_group(report, cases[index + span]) == group
+            {
+                span += 1;
             }
-            None => {
-                let _ = write!(
-                    out,
-                    "<td colspan=\"{}\" style=\"text-align:left\">{}</td>",
-                    headers.len(),
-                    escape(case.note.as_deref().unwrap_or(""))
-                );
-            }
+            let label = group.map(group_name).unwrap_or("");
+            let _ = write!(
+                out,
+                "<th class=\"group\" colspan=\"{span}\">{}</th>",
+                escape(label)
+            );
+            index += span;
         }
         out.push_str("</tr>");
     }
+    out.push_str("<tr><th>Metric</th>");
+    for case in cases {
+        let _ = write!(
+            out,
+            "<th title=\"{}\">{}</th>",
+            escape(&case.command.join(" ")),
+            escape(&case.runtime)
+        );
+    }
+    out.push_str("</tr>");
+
+    emit_row(out, "Status", cases, |case| {
+        let (class, status) = case_status_label(case.status);
+        format!("<span class=\"{class}\">{status}</span>")
+    });
+    let has_load = cases.iter().any(|case| case.load.is_some());
+    if has_load {
+        emit_load_rows(out, cases);
+    } else {
+        emit_row(out, "Median", cases, |case| {
+            metric_cell(case, |m| duration(m.wall_ns.p50))
+        });
+        emit_row(out, "p95", cases, |case| {
+            metric_cell(case, |m| duration(m.wall_ns.p95))
+        });
+        emit_row(out, "Peak RSS", cases, |case| {
+            metric_cell(case, |m| bytes(m.peak_rss_bytes.max))
+        });
+        emit_row(out, "Cold start", cases, |case| {
+            case.cold_start
+                .map_or_else(|| note_or_dash(case), |run| duration(run.wall_ns as f64))
+        });
+    }
     out.push_str("</table>");
+}
+
+fn runtime_group(report: &Report, case: &CaseResult) -> Option<RuntimeGroup> {
+    report
+        .runtimes
+        .iter()
+        .find(|runtime| runtime.name == case.runtime)
+        .and_then(|runtime| runtime.group)
+}
+
+fn emit_row(
+    out: &mut String,
+    label: &str,
+    cases: &[&CaseResult],
+    cell: impl Fn(&CaseResult) -> String,
+) {
+    let _ = write!(out, "<tr><td>{}</td>", escape(label));
+    for case in cases {
+        let _ = write!(out, "<td>{}</td>", cell(case));
+    }
+    out.push_str("</tr>");
+}
+
+fn metric_cell(case: &CaseResult, show: impl Fn(&crate::report::Metrics) -> String) -> String {
+    match &case.metrics {
+        Some(metrics) => show(metrics),
+        None => note_or_dash(case),
+    }
+}
+
+fn note_or_dash(case: &CaseResult) -> String {
+    escape(case.note.as_deref().unwrap_or("—"))
+}
+
+fn emit_load_rows(out: &mut String, cases: &[&CaseResult]) {
+    let mut concurrencies: Vec<u32> = Vec::new();
+    for case in cases {
+        if let Some(load) = &case.load {
+            for level in &load.levels {
+                if !concurrencies.contains(&level.concurrency) {
+                    concurrencies.push(level.concurrency);
+                }
+            }
+        }
+    }
+    if concurrencies.is_empty() {
+        // All configs pending/unavailable: still show the default levels as rows
+        // so the table stays aligned, with the reason in every cell of the first row.
+        emit_row(out, "Load", cases, note_or_dash);
+        return;
+    }
+    for concurrency in concurrencies {
+        let label_prefix = format!("c={concurrency} ");
+        emit_row(out, &format!("{label_prefix}requests/s"), cases, |case| {
+            load_cell(case, concurrency, |level| format!("{:.0}", level.rps))
+        });
+        emit_row(out, &format!("{label_prefix}p50"), cases, |case| {
+            load_cell(case, concurrency, |level| {
+                level
+                    .latency_ns
+                    .map(|summary| duration(summary.p50))
+                    .unwrap_or_else(|| "—".to_owned())
+            })
+        });
+        emit_row(out, &format!("{label_prefix}p95"), cases, |case| {
+            load_cell(case, concurrency, |level| {
+                level
+                    .latency_ns
+                    .map(|summary| duration(summary.p95))
+                    .unwrap_or_else(|| "—".to_owned())
+            })
+        });
+        emit_row(out, &format!("{label_prefix}p99"), cases, |case| {
+            load_cell(case, concurrency, |level| {
+                level
+                    .latency_ns
+                    .map(|summary| duration(summary.p99))
+                    .unwrap_or_else(|| "—".to_owned())
+            })
+        });
+        emit_row(out, &format!("{label_prefix}peak RSS"), cases, |case| {
+            load_cell(case, concurrency, |level| {
+                bytes(level.peak_rss_bytes as f64)
+            })
+        });
+    }
+}
+
+fn load_cell(
+    case: &CaseResult,
+    concurrency: u32,
+    show: impl Fn(&crate::report::LoadLevel) -> String,
+) -> String {
+    match &case.load {
+        Some(load) => load
+            .levels
+            .iter()
+            .find(|level| level.concurrency == concurrency)
+            .map_or_else(|| "—".to_owned(), show),
+        None => note_or_dash(case),
+    }
 }
 
 fn provenance(out: &mut String, report: &Report) {
@@ -313,5 +397,113 @@ mod tests {
             escape(r#"<a href="x">&'</a>"#),
             "&lt;a href=&quot;x&quot;&gt;&amp;&#39;&lt;/a&gt;"
         );
+    }
+
+    #[test]
+    fn comparison_table_lists_every_runtime_including_pending() {
+        use crate::config::{Profile, RunSettings, RuntimeGroup, RuntimeKind};
+        use crate::provenance::{BuildInfo, HostInfo};
+        use crate::report::{CaseResult, CaseStatus, Report, RuntimeInfo, SuiteInfo, Totals};
+        use std::collections::BTreeMap;
+
+        let report = Report {
+            format_version: 2,
+            suite: SuiteInfo {
+                name: "four".into(),
+                description: None,
+                profile: Profile::Server,
+                path: "suites/four-engines.toml".into(),
+                sha256: "abc".into(),
+            },
+            started_unix_ms: 0,
+            finished_unix_ms: 0,
+            zbmk: BuildInfo {
+                version: "0.1.0".into(),
+                rustc: "rustc".into(),
+                target: "aarch64-apple-darwin".into(),
+                profile: "debug".into(),
+                rustflags: String::new(),
+            },
+            host: HostInfo {
+                os: "macos".into(),
+                os_version: "1".into(),
+                kernel: "1".into(),
+                arch: "arm64".into(),
+                cpu_brand: "test".into(),
+                physical_cores: Some(1),
+                logical_cores: Some(1),
+                total_memory_bytes: 1,
+            },
+            env: BTreeMap::new(),
+            tools: Vec::new(),
+            runtimes: vec![
+                RuntimeInfo {
+                    name: "wasmtime-aot".into(),
+                    kind: RuntimeKind::Wasmtime,
+                    program: "wasmtime".into(),
+                    path: None,
+                    status: Availability::Ok,
+                    group: Some(RuntimeGroup::Compiled),
+                    note: None,
+                    version: None,
+                    binary_sha256: None,
+                    binary_size_bytes: None,
+                },
+                RuntimeInfo {
+                    name: "kwa-aot".into(),
+                    kind: RuntimeKind::Kwa,
+                    program: "kwa".into(),
+                    path: None,
+                    status: Availability::Pending,
+                    group: Some(RuntimeGroup::Compiled),
+                    note: Some("pending (T17): kwa AOT compilation is not built yet".into()),
+                    version: None,
+                    binary_sha256: None,
+                    binary_size_bytes: None,
+                },
+            ],
+            cases: vec![
+                CaseResult {
+                    benchmark: "fib-30".into(),
+                    runtime: "wasmtime-aot".into(),
+                    status: CaseStatus::Ok,
+                    note: None,
+                    command: Vec::new(),
+                    module: None,
+                    module_sha256: None,
+                    settings: RunSettings::default(),
+                    cold_start: None,
+                    metrics: None,
+                    runs: Vec::new(),
+                    load: None,
+                },
+                CaseResult {
+                    benchmark: "fib-30".into(),
+                    runtime: "kwa-aot".into(),
+                    status: CaseStatus::Pending,
+                    note: Some("pending (T17): kwa AOT compilation is not built yet".into()),
+                    command: Vec::new(),
+                    module: None,
+                    module_sha256: None,
+                    settings: RunSettings::default(),
+                    cold_start: None,
+                    metrics: None,
+                    runs: Vec::new(),
+                    load: None,
+                },
+            ],
+            totals: Totals {
+                ok: 1,
+                failed: 0,
+                pending: 1,
+                unavailable: 0,
+            },
+        };
+        let html = render(&report);
+        assert!(html.contains("wasmtime-aot"), "{html}");
+        assert!(html.contains("kwa-aot"), "{html}");
+        assert!(html.contains("pending (T17)"), "{html}");
+        assert!(html.contains("Compiled"), "{html}");
+        assert!(html.contains("pending"), "{html}");
     }
 }

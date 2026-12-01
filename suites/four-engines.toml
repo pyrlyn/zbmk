@@ -1,0 +1,94 @@
+# Four engine configurations, always shown side by side: compiled (Wasmtime AOT,
+# kwa AOT) and non-compiled (Wasmtime Pulley, kwa interpreter, kwa register
+# bytecode). A config that is not ready on this machine is pending or
+# unavailable with a reason; it is never silently omitted.
+#
+# Override binaries at the command line, for example:
+#   zbmk run suites/four-engines.toml \
+#     --bin kwa-interpreter=/path/to/kwa.kexe \
+#     --bin wasmtime-aot=/path/to/wasmtime \
+#     --bin wasmtime-pulley=/path/to/wasmtime \
+#     --bin kwa-register=/path/to/register-bytecode/kwa
+name = "four-engines"
+description = "Wasmtime AOT, Wasmtime Pulley, kwa interpreter and (when ready) kwa AOT / register bytecode, compared on fib, blake3 and an HTTP load"
+profile = "server"
+
+[defaults]
+warmups = 1
+runs = 5
+timeout_ms = 180000
+sample_interval_ms = 2
+
+[[runtimes]]
+name = "wasmtime-aot"
+kind = "wasmtime"
+group = "compiled"
+args = ["--allow-precompiled"]
+precompile = { output_ext = ".cwasm", args = ["compile", "-o", "{output}", "{module}"] }
+
+[[runtimes]]
+name = "kwa-aot"
+kind = "kwa"
+group = "compiled"
+status = "pending"
+reason = "pending (T17): kwa AOT compilation is not built yet"
+
+[[runtimes]]
+name = "wasmtime-pulley"
+kind = "wasmtime"
+group = "non_compiled"
+args = ["--target", "pulley64"]
+require_target = "pulley64"
+
+[[runtimes]]
+name = "kwa-interpreter"
+kind = "kwa"
+group = "non_compiled"
+
+# One-line switch when the step-1 register bytecode build exists: set `binary`
+# (or `zbmk run --bin kwa-register=...`) and, if the CLI grows a flag, add it
+# to `args`. Until then a missing binary is pending, never omitted.
+[[runtimes]]
+name = "kwa-register"
+kind = "kwa"
+group = "non_compiled"
+binary = "kwa-register"
+on_missing = "pending"
+reason = "kwa register bytecode (step 1) is not available yet"
+
+[[tools]]
+name = "wasm-tools"
+command = ["wasm-tools", "--version"]
+
+[[benchmarks]]
+name = "fib-30"
+module = "../guests/fib.wasm"
+export = "fib"
+args = ["30"]
+expect = { stdout = "832040", mode = "last_token" }
+
+[[benchmarks]]
+name = "fib-40"
+module = "../guests/fib.wasm"
+export = "fib"
+args = ["40"]
+runs = 3
+warmups = 0
+expect = { stdout = "102334155", mode = "last_token" }
+
+[[benchmarks]]
+name = "blake3-1000x1kib"
+module = "../guests/blake3.wasm"
+export = "blake3_1kib_x1000"
+ops_per_run = 1000
+expect = { stdout = "-8803749077491048056", mode = "last_token" }
+
+# Realistic HTTP load. The Wasmtime configs run `wasmtime serve` if the guest
+# component has been built; kwa configs are unavailable (needs WASI, step 5).
+# If the guest wasm is missing, Wasmtime cases are unavailable too (see
+# docs/HTTP_LOAD.md).
+[[benchmarks]]
+name = "http-hello"
+kind = "http_load"
+module = "../guests/http_hello.wasm"
+load = { expected_body = "hello" }

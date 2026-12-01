@@ -1,0 +1,15 @@
+# Minimal wasi:http proxy component for the four-engines HTTP load case.
+# This package is not a member of the zbmk crate graph (no new zbmk deps).
+# Building requires wasm32-wasip2 and cargo-component; see docs/HTTP_LOAD.md.
+[package]
+name = "http_hello"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+# The WASI 0.2 crate provides the wasi:http bindings used by `wasmtime serve`.
+wasi = "0.14"
+
+[lib]
+crate-type = ["cdylib"]
