@@ -45,3 +45,14 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# Release archives only (`cargo build --profile dist`): fat LTO, one codegen unit, stripped
+# symbols, abort on panic. At the #1 baseline this was 7.5 MiB -> 4.0 MiB on
+# aarch64-apple-darwin; after later dependency cuts it is about 1.1 MiB. The build takes
+# twice as long, so plain `--release` stays fast. See docs/TARGET_SIZE.md.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"
