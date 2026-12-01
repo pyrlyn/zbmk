@@ -1,9 +1,11 @@
 //! Owns the suite configuration: the Rust types, loading from TOML (human mode, with
-//! comments) or JSON (agent mode), validation against the JSON Schema generated from the same
-//! types, the semantic checks a schema cannot express, and schema export. No other module
-//! parses a config file.
+//! comments) or JSON (agent mode), validation of those types, and schema export. Unknown
+//! fields and closed enums are rejected by serde; ranges and non-empty lists use newtypes
+//! with [`TryFrom`]; [`Suite::validate`] then collects every remaining semantic error with
+//! a JSON pointer. No other module parses a config file.
 
 use std::collections::BTreeSet;
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use schemars::{JsonSchema, schema_for};
@@ -28,8 +30,139 @@ pub const DEFAULT_TIMEOUT_MS: u64 = 60_000;
 /// Interval between RSS samples of a running process when a suite does not say.
 pub const DEFAULT_SAMPLE_INTERVAL_MS: u64 = 2;
 
+/// Smallest accepted value for measured `runs`, timeouts, sampling intervals and `ops_per_run`.
+pub const MIN_POSITIVE_COUNT: u64 = 1;
+/// Smallest accepted length for `benchmarks` and `tools[].command`.
+pub const MIN_NON_EMPTY_LEN: usize = 1;
+/// A suite must declare at least this many benchmarks.
+pub const MIN_BENCHMARKS: usize = MIN_NON_EMPTY_LEN;
+/// `tools[].command` must contain at least this many items.
+pub const MIN_TOOL_COMMAND_LEN: usize = MIN_NON_EMPTY_LEN;
+
 const TOML_EXTENSION: &str = "toml";
 const JSON_EXTENSION: &str = "json";
+
+/// A value that was not at least [`MIN_POSITIVE_COUNT`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotPositive {
+    /// The value that was rejected.
+    pub got: u64,
+}
+
+impl fmt::Display for NotPositive {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "must be at least {MIN_POSITIVE_COUNT}, got {}", self.got)
+    }
+}
+
+impl std::error::Error for NotPositive {}
+
+/// A list that was empty when at least [`MIN_NON_EMPTY_LEN`] item is required.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EmptyListError;
+
+impl fmt::Display for EmptyListError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "must contain at least {MIN_NON_EMPTY_LEN} item")
+    }
+}
+
+impl std::error::Error for EmptyListError {}
+
+/// A borrowed slice that contains at least one item.
+#[derive(Clone, Copy)]
+pub struct NonEmpty<'a, T>(&'a [T]);
+
+impl<'a, T> NonEmpty<'a, T> {
+    /// The slice, which contains at least [`MIN_NON_EMPTY_LEN`] item.
+    pub fn items(self) -> &'a [T] {
+        self.0
+    }
+}
+
+impl<'a, T> TryFrom<&'a [T]> for NonEmpty<'a, T> {
+    type Error = EmptyListError;
+
+    fn try_from(items: &'a [T]) -> std::result::Result<Self, Self::Error> {
+        if items.len() < MIN_NON_EMPTY_LEN {
+            Err(EmptyListError)
+        } else {
+            Ok(Self(items))
+        }
+    }
+}
+
+/// A 32-bit integer that must be at least 1 after the suite is validated.
+/// Zero is accepted during deserialization so every out-of-range field can be reported
+/// together.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(transparent)]
+#[schemars(transparent)]
+pub struct PositiveU32(#[schemars(range(min = 1))] u32);
+
+impl PositiveU32 {
+    /// The wrapped value.
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
+
+impl TryFrom<u32> for PositiveU32 {
+    type Error = NotPositive;
+
+    fn try_from(value: u32) -> std::result::Result<Self, Self::Error> {
+        if u64::from(value) < MIN_POSITIVE_COUNT {
+            Err(NotPositive {
+                got: u64::from(value),
+            })
+        } else {
+            Ok(Self(value))
+        }
+    }
+}
+
+/// A 64-bit integer that must be at least 1 after the suite is validated.
+/// Zero is accepted during deserialization so every out-of-range field can be reported
+/// together.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(transparent)]
+#[schemars(transparent)]
+pub struct PositiveU64(#[schemars(range(min = 1))] u64);
+
+impl PositiveU64 {
+    /// The wrapped value.
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl TryFrom<u64> for PositiveU64 {
+    type Error = NotPositive;
+
+    fn try_from(value: u64) -> std::result::Result<Self, Self::Error> {
+        if value < MIN_POSITIVE_COUNT {
+            Err(NotPositive { got: value })
+        } else {
+            Ok(Self(value))
+        }
+    }
+}
+
+fn check_positive_u32(errors: &mut Vec<String>, path: String, value: PositiveU32) {
+    if let Err(err) = PositiveU32::try_from(value.get()) {
+        errors.push(format!("{path}: {err}"));
+    }
+}
+
+fn check_positive_u64(errors: &mut Vec<String>, path: String, value: PositiveU64) {
+    if let Err(err) = PositiveU64::try_from(value.get()) {
+        errors.push(format!("{path}: {err}"));
+    }
+}
 
 /// What a suite is tuned for; decides which metrics the report puts first.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -253,6 +386,121 @@ pub struct Suite {
     pub benchmarks: Vec<Benchmark>,
 }
 
+impl Suite {
+    /// Every range, emptiness and semantic problem, each as `<json pointer>: <reason>`.
+    /// An empty list means the suite is valid. Serde already rejected unknown fields,
+    /// unknown enum values and wrong types before this runs.
+    pub fn validate(&self) -> Vec<String> {
+        let mut errors = Vec::new();
+        self.defaults.collect_range_errors("/defaults", &mut errors);
+
+        for (index, tool) in self.tools.iter().enumerate() {
+            if let Err(err) = NonEmpty::try_from(tool.command.as_slice()) {
+                errors.push(format!("/tools/{index}/command: {err}"));
+            }
+        }
+
+        if let Err(err) = NonEmpty::try_from(self.benchmarks.as_slice()) {
+            errors.push(format!("/benchmarks: {err}"));
+        }
+
+        let runtimes = if self.runtimes.is_empty() {
+            builtin_runtimes()
+        } else {
+            self.runtimes.clone()
+        };
+        let mut runtime_names = BTreeSet::new();
+        for (index, runtime) in runtimes.iter().enumerate() {
+            if !runtime_names.insert(runtime.name.as_str()) {
+                errors.push(format!(
+                    "/runtimes/{index}/name: duplicate runtime name `{}`",
+                    runtime.name
+                ));
+            }
+            if runtime.kind == RuntimeKind::Cli {
+                if let Err(err) = NonEmpty::try_from(runtime.command.as_slice()) {
+                    errors.push(format!(
+                        "/runtimes/{index}/command: runtime `{}` is kind `cli` and needs a non-empty `command` ({err})",
+                        runtime.name
+                    ));
+                }
+            } else if !runtime.command.is_empty() {
+                errors.push(format!(
+                    "/runtimes/{index}/command: runtime `{}`: `command` is only for kind `cli`; use `args` for extra flags",
+                    runtime.name
+                ));
+            }
+        }
+
+        let mut bench_names = BTreeSet::new();
+        for (index, bench) in self.benchmarks.iter().enumerate() {
+            let prefix = format!("/benchmarks/{index}");
+            if !bench_names.insert(bench.name.as_str()) {
+                errors.push(format!(
+                    "{prefix}/name: duplicate benchmark name `{}`",
+                    bench.name
+                ));
+            }
+            if let Some(runs) = bench.runs {
+                check_positive_u32(&mut errors, format!("{prefix}/runs"), runs);
+            }
+            if let Some(timeout_ms) = bench.timeout_ms {
+                check_positive_u64(&mut errors, format!("{prefix}/timeout_ms"), timeout_ms);
+            }
+            if let Some(ops_per_run) = bench.ops_per_run {
+                check_positive_u64(&mut errors, format!("{prefix}/ops_per_run"), ops_per_run);
+            }
+            for (runtime_index, name) in bench.runtimes.iter().enumerate() {
+                if !runtime_names.contains(name.as_str()) {
+                    errors.push(format!(
+                        "{prefix}/runtimes/{runtime_index}: benchmark `{}` names unknown runtime `{name}`",
+                        bench.name
+                    ));
+                }
+            }
+            let needs_module = runtimes.iter().any(|runtime| {
+                runtime.kind != RuntimeKind::Cli
+                    && runtime.status == DeclaredStatus::Auto
+                    && (bench.runtimes.is_empty() || bench.runtimes.contains(&runtime.name))
+            });
+            if needs_module && bench.module.is_none() {
+                errors.push(format!(
+                    "{prefix}: benchmark `{}` runs on a Wasm runtime and needs `module`",
+                    bench.name
+                ));
+            }
+            if needs_module && bench.kind == BenchmarkKind::Invoke && bench.export.is_none() {
+                errors.push(format!(
+                    "{prefix}: benchmark `{}` runs on a Wasm runtime and needs `export`",
+                    bench.name
+                ));
+            }
+            if bench.kind == BenchmarkKind::HttpLoad && bench.module.is_none() {
+                errors.push(format!(
+                    "{prefix}: benchmark `{}` is `http_load` and needs `module`",
+                    bench.name
+                ));
+            }
+            if bench.load.is_some() && bench.kind != BenchmarkKind::HttpLoad {
+                errors.push(format!(
+                    "{prefix}/load: benchmark `{}` sets `load` but is not `kind = \"http_load\"`",
+                    bench.name
+                ));
+            }
+            if let Some(load) = &bench.load
+                && load.levels().contains(&0)
+            {
+                errors.push(format!(
+                    "{prefix}/load: benchmark `{}` has a load concurrency of 0",
+                    bench.name
+                ));
+            }
+        }
+
+        errors
+    }
+}
+
 /// Repetition and limits of one benchmark on one runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -262,25 +510,34 @@ pub struct RunSettings {
     pub warmups: u32,
     /// Measured runs.
     #[serde(default = "default_runs")]
-    #[schemars(range(min = 1))]
-    pub runs: u32,
+    pub runs: PositiveU32,
     /// A run that takes longer is killed and the case fails.
     #[serde(default = "default_timeout_ms")]
-    #[schemars(range(min = 1))]
-    pub timeout_ms: u64,
+    pub timeout_ms: PositiveU64,
     /// Interval between RSS samples while a run is in progress.
     #[serde(default = "default_sample_interval_ms")]
-    #[schemars(range(min = 1))]
-    pub sample_interval_ms: u64,
+    pub sample_interval_ms: PositiveU64,
+}
+
+impl RunSettings {
+    fn collect_range_errors(&self, prefix: &str, errors: &mut Vec<String>) {
+        check_positive_u32(errors, format!("{prefix}/runs"), self.runs);
+        check_positive_u64(errors, format!("{prefix}/timeout_ms"), self.timeout_ms);
+        check_positive_u64(
+            errors,
+            format!("{prefix}/sample_interval_ms"),
+            self.sample_interval_ms,
+        );
+    }
 }
 
 impl Default for RunSettings {
     fn default() -> Self {
         Self {
             warmups: DEFAULT_WARMUPS,
-            runs: DEFAULT_RUNS,
-            timeout_ms: DEFAULT_TIMEOUT_MS,
-            sample_interval_ms: DEFAULT_SAMPLE_INTERVAL_MS,
+            runs: PositiveU32(DEFAULT_RUNS),
+            timeout_ms: PositiveU64(DEFAULT_TIMEOUT_MS),
+            sample_interval_ms: PositiveU64(DEFAULT_SAMPLE_INTERVAL_MS),
         }
     }
 }
@@ -288,14 +545,14 @@ impl Default for RunSettings {
 fn default_warmups() -> u32 {
     DEFAULT_WARMUPS
 }
-fn default_runs() -> u32 {
-    DEFAULT_RUNS
+fn default_runs() -> PositiveU32 {
+    PositiveU32(DEFAULT_RUNS)
 }
-fn default_timeout_ms() -> u64 {
-    DEFAULT_TIMEOUT_MS
+fn default_timeout_ms() -> PositiveU64 {
+    PositiveU64(DEFAULT_TIMEOUT_MS)
 }
-fn default_sample_interval_ms() -> u64 {
-    DEFAULT_SAMPLE_INTERVAL_MS
+fn default_sample_interval_ms() -> PositiveU64 {
+    PositiveU64(DEFAULT_SAMPLE_INTERVAL_MS)
 }
 
 /// One runtime: a built-in Wasm adapter or a plain CLI.
@@ -388,8 +645,7 @@ pub struct Benchmark {
     pub args: Vec<String>,
     /// Units of work one run performs (iterations, bytes); throughput is reported per second.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1))]
-    pub ops_per_run: Option<u64>,
+    pub ops_per_run: Option<PositiveU64>,
     /// Restrict the benchmark to these runtime names; empty means every runtime.
     #[serde(default)]
     pub runtimes: Vec<String>,
@@ -398,12 +654,10 @@ pub struct Benchmark {
     pub warmups: Option<u32>,
     /// Overrides `defaults.runs`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1))]
-    pub runs: Option<u32>,
+    pub runs: Option<PositiveU32>,
     /// Overrides `defaults.timeout_ms`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1))]
-    pub timeout_ms: Option<u64>,
+    pub timeout_ms: Option<PositiveU64>,
     /// What a correct run prints and returns.
     #[serde(default)]
     pub expect: Expect,
@@ -502,8 +756,8 @@ pub fn builtin_runtimes() -> Vec<RuntimeConfig> {
         .collect()
 }
 
-/// Reads, schema-validates and checks a suite. `.toml` is the human format, `.json` the agent
-/// format; both are validated against the same schema.
+/// Reads, type-checks and semantically validates a suite. `.toml` is the human format,
+/// `.json` the agent format; both go through the same Rust types and [`Suite::validate`].
 pub fn load(path: &Path) -> Result<LoadedSuite> {
     let bytes = std::fs::read(path).map_err(|source| Error::Read {
         path: path.to_path_buf(),
@@ -532,7 +786,7 @@ pub fn load(path: &Path) -> Result<LoadedSuite> {
 /// Parses and validates suite text; the extension of `path` picks the format.
 pub fn parse(path: &Path, text: &str) -> Result<Suite> {
     let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
-    let value: serde_json::Value = match extension {
+    let suite: Suite = match extension {
         TOML_EXTENSION => toml::from_str(text).map_err(|err| Error::Toml {
             path: path.to_path_buf(),
             message: err.to_string(),
@@ -547,121 +801,14 @@ pub fn parse(path: &Path, text: &str) -> Result<Suite> {
             });
         }
     };
-    let errors = schema_errors(&value)?;
+    let errors = suite.validate();
     if !errors.is_empty() {
-        return Err(Error::Schema {
+        return Err(Error::Invalid {
             path: path.to_path_buf(),
             errors,
         });
     }
-    let suite: Suite = serde_json::from_value(value).map_err(|source| Error::Json {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    check(&suite).map_err(|message| Error::Invalid {
-        path: path.to_path_buf(),
-        message,
-    })?;
     Ok(suite)
-}
-
-/// Every place where `value` breaks the suite schema, as `<json pointer>: <reason>`.
-pub fn schema_errors(value: &serde_json::Value) -> Result<Vec<String>> {
-    let schema = suite_schema()?;
-    let validator =
-        jsonschema::validator_for(&schema).map_err(|err| Error::InternalSchema(err.to_string()))?;
-    Ok(validator
-        .iter_errors(value)
-        .map(|err| {
-            let pointer = err.instance_path().to_string();
-            let location = if pointer.is_empty() {
-                "/".to_owned()
-            } else {
-                pointer
-            };
-            format!("{location}: {err}")
-        })
-        .collect())
-}
-
-/// Rules the schema cannot express: unique names, known runtime references, and the inputs
-/// each adapter needs.
-fn check(suite: &Suite) -> std::result::Result<(), String> {
-    let runtimes = if suite.runtimes.is_empty() {
-        builtin_runtimes()
-    } else {
-        suite.runtimes.clone()
-    };
-    let mut runtime_names = BTreeSet::new();
-    for runtime in &runtimes {
-        if !runtime_names.insert(runtime.name.as_str()) {
-            return Err(format!("duplicate runtime name `{}`", runtime.name));
-        }
-        if runtime.kind == RuntimeKind::Cli && runtime.command.is_empty() {
-            return Err(format!(
-                "runtime `{}` is kind `cli` and needs a non-empty `command`",
-                runtime.name
-            ));
-        }
-        if runtime.kind != RuntimeKind::Cli && !runtime.command.is_empty() {
-            return Err(format!(
-                "runtime `{}`: `command` is only for kind `cli`; use `args` for extra flags",
-                runtime.name
-            ));
-        }
-    }
-    let mut bench_names = BTreeSet::new();
-    for bench in &suite.benchmarks {
-        if !bench_names.insert(bench.name.as_str()) {
-            return Err(format!("duplicate benchmark name `{}`", bench.name));
-        }
-        for name in &bench.runtimes {
-            if !runtime_names.contains(name.as_str()) {
-                return Err(format!(
-                    "benchmark `{}` names unknown runtime `{name}`",
-                    bench.name
-                ));
-            }
-        }
-        let needs_module = runtimes.iter().any(|runtime| {
-            runtime.kind != RuntimeKind::Cli
-                && runtime.status == DeclaredStatus::Auto
-                && (bench.runtimes.is_empty() || bench.runtimes.contains(&runtime.name))
-        });
-        if needs_module && bench.module.is_none() {
-            return Err(format!(
-                "benchmark `{}` runs on a Wasm runtime and needs `module`",
-                bench.name
-            ));
-        }
-        if needs_module && bench.kind == BenchmarkKind::Invoke && bench.export.is_none() {
-            return Err(format!(
-                "benchmark `{}` runs on a Wasm runtime and needs `export`",
-                bench.name
-            ));
-        }
-        if bench.kind == BenchmarkKind::HttpLoad && bench.module.is_none() {
-            return Err(format!(
-                "benchmark `{}` is `http_load` and needs `module`",
-                bench.name
-            ));
-        }
-        if bench.load.is_some() && bench.kind != BenchmarkKind::HttpLoad {
-            return Err(format!(
-                "benchmark `{}` sets `load` but is not `kind = \"http_load\"`",
-                bench.name
-            ));
-        }
-        if let Some(load) = &bench.load
-            && load.levels().contains(&0)
-        {
-            return Err(format!(
-                "benchmark `{}` has a load concurrency of 0",
-                bench.name
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// The suite JSON Schema, generated from [`Suite`].
@@ -701,6 +848,21 @@ mod tests {
 
     fn json_path() -> &'static Path {
         Path::new("suite.json")
+    }
+
+    fn invalid_errors(err: Error) -> Vec<String> {
+        match err {
+            Error::Invalid { errors, .. } => errors,
+            other => panic!("expected Invalid, got {other}"),
+        }
+    }
+
+    fn parse_err(path: &Path, text: &str) -> Error {
+        parse(path, text).expect_err("expected the suite to be rejected")
+    }
+
+    fn is_type_error(err: &Error) -> bool {
+        matches!(err, Error::Toml { .. } | Error::Json { .. })
     }
 
     #[test]
@@ -754,87 +916,318 @@ mod tests {
     }
 
     #[test]
-    fn unknown_key_is_rejected_by_the_schema_with_its_location() {
-        let err = parse(
+    fn unknown_key_is_rejected_with_the_field_name() {
+        let json_err = parse_err(
             json_path(),
             r#"{"name": "x", "benchmarks": [{"name": "b", "module": "m", "export": "f", "iters": 3}]}"#,
-        )
-        .unwrap_err();
-        let Error::Schema { errors, .. } = err else {
-            panic!("expected a schema error, got {err}");
-        };
+        );
+        assert!(is_type_error(&json_err), "{json_err}");
+        let json_text = json_err.to_string();
+        assert!(json_text.contains("iters"), "{json_text}");
         assert!(
-            errors.iter().any(|e| e.starts_with("/benchmarks/0")),
-            "{errors:?}"
+            json_text.to_lowercase().contains("unknown field") || json_text.contains("iters"),
+            "{json_text}"
+        );
+
+        let toml_err = parse_err(
+            toml_path(),
+            indoc! {r#"
+                name = "x"
+                [[benchmarks]]
+                name = "b"
+                module = "m"
+                export = "f"
+                iters = 3
+            "#},
+        );
+        assert!(is_type_error(&toml_err), "{toml_err}");
+        assert!(toml_err.to_string().contains("iters"), "{toml_err}");
+    }
+
+    #[test]
+    fn unknown_key_at_the_suite_root_is_rejected() {
+        let err = parse_err(
+            json_path(),
+            r#"{"name": "x", "extra": true, "benchmarks": [{"name": "b", "module": "m", "export": "f"}]}"#,
+        );
+        assert!(is_type_error(&err), "{err}");
+        assert!(err.to_string().contains("extra"), "{err}");
+    }
+
+    #[test]
+    fn zero_runs_is_rejected() {
+        let toml = indoc! {r#"
+            name = "x"
+            defaults = { runs = 0 }
+            [[benchmarks]]
+            name = "b"
+            module = "m.wasm"
+            export = "f"
+        "#};
+        let json = r#"{"name": "x", "defaults": {"runs": 0}, "benchmarks": [{"name": "b", "module": "m.wasm", "export": "f"}]}"#;
+        let toml_errors = invalid_errors(parse_err(toml_path(), toml));
+        let json_errors = invalid_errors(parse_err(json_path(), json));
+        assert_eq!(toml_errors, json_errors);
+        assert!(
+            toml_errors.iter().any(|e| e.starts_with("/defaults/runs:")),
+            "{toml_errors:?}"
         );
     }
 
     #[test]
-    fn zero_runs_is_rejected_by_the_schema() {
-        let err = parse(
+    fn zero_timeout_and_sample_interval_are_rejected() {
+        let err = parse_err(
             toml_path(),
             indoc! {r#"
                 name = "x"
-                defaults = { runs = 0 }
+                defaults = { timeout_ms = 0, sample_interval_ms = 0 }
                 [[benchmarks]]
                 name = "b"
                 module = "m.wasm"
                 export = "f"
             "#},
-        )
-        .unwrap_err();
-        assert!(matches!(err, Error::Schema { .. }), "{err}");
+        );
+        let errors = invalid_errors(err);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.starts_with("/defaults/timeout_ms:")),
+            "{errors:?}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.starts_with("/defaults/sample_interval_ms:")),
+            "{errors:?}"
+        );
     }
 
     #[test]
-    fn unknown_runtime_kind_is_rejected_by_the_schema() {
-        let err = parse(
+    fn zero_benchmark_overrides_and_ops_per_run_are_rejected() {
+        let err = parse_err(
+            json_path(),
+            r#"{"name": "x", "benchmarks": [{"name": "b", "module": "m.wasm", "export": "f", "runs": 0, "timeout_ms": 0, "ops_per_run": 0}]}"#,
+        );
+        let errors = invalid_errors(err);
+        assert!(
+            errors.iter().any(|e| e.starts_with("/benchmarks/0/runs:")),
+            "{errors:?}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.starts_with("/benchmarks/0/timeout_ms:")),
+            "{errors:?}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.starts_with("/benchmarks/0/ops_per_run:")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn unknown_runtime_kind_is_rejected() {
+        let err = parse_err(
             json_path(),
             r#"{"name": "x", "runtimes": [{"name": "w", "kind": "wazero"}], "benchmarks": [{"name": "b"}]}"#,
-        )
-        .unwrap_err();
-        assert!(matches!(err, Error::Schema { .. }), "{err}");
+        );
+        assert!(is_type_error(&err), "{err}");
+        assert!(err.to_string().contains("wazero"), "{err}");
+    }
+
+    #[test]
+    fn unknown_profile_and_match_mode_are_rejected() {
+        let profile = parse_err(
+            json_path(),
+            r#"{"name": "x", "profile": "desktop", "benchmarks": [{"name": "b", "module": "m", "export": "f"}]}"#,
+        );
+        assert!(is_type_error(&profile), "{profile}");
+        assert!(profile.to_string().contains("desktop"), "{profile}");
+
+        let mode = parse_err(
+            toml_path(),
+            indoc! {r#"
+                name = "x"
+                [[benchmarks]]
+                name = "b"
+                module = "m"
+                export = "f"
+                expect = { mode = "regex" }
+            "#},
+        );
+        assert!(is_type_error(&mode), "{mode}");
+        assert!(mode.to_string().contains("regex"), "{mode}");
     }
 
     #[test]
     fn empty_benchmark_list_is_rejected() {
-        let err = parse(json_path(), r#"{"name": "x", "benchmarks": []}"#).unwrap_err();
-        assert!(matches!(err, Error::Schema { .. }), "{err}");
+        let toml_errors = invalid_errors(parse_err(toml_path(), "name = \"x\"\nbenchmarks = []\n"));
+        let json_errors =
+            invalid_errors(parse_err(json_path(), r#"{"name": "x", "benchmarks": []}"#));
+        assert_eq!(toml_errors, json_errors);
+        assert!(
+            json_errors.iter().any(|e| e.starts_with("/benchmarks:")),
+            "{json_errors:?}"
+        );
+    }
+
+    #[test]
+    fn empty_tool_command_is_rejected() {
+        let err = parse_err(
+            json_path(),
+            r#"{"name": "x", "tools": [{"name": "t", "command": []}], "benchmarks": [{"name": "b", "module": "m", "export": "f"}]}"#,
+        );
+        let errors = invalid_errors(err);
+        assert!(
+            errors.iter().any(|e| e.starts_with("/tools/0/command:")),
+            "{errors:?}"
+        );
     }
 
     #[test]
     fn wasm_benchmark_without_export_is_invalid() {
-        let err = parse(
+        let err = parse_err(
             json_path(),
             r#"{"name": "x", "benchmarks": [{"name": "b", "module": "m.wasm"}]}"#,
-        )
-        .unwrap_err();
+        );
         assert!(matches!(err, Error::Invalid { .. }), "{err}");
+        assert!(err.to_string().contains("export"), "{err}");
     }
 
     #[test]
     fn benchmark_naming_an_unknown_runtime_is_invalid() {
-        let err = parse(
+        let err = parse_err(
             json_path(),
             r#"{"name": "x", "benchmarks": [{"name": "b", "module": "m", "export": "f", "runtimes": ["nope"]}]}"#,
-        )
-        .unwrap_err();
+        );
         assert!(err.to_string().contains("unknown runtime `nope`"), "{err}");
+        let errors = invalid_errors(err);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.starts_with("/benchmarks/0/runtimes/0:")),
+            "{errors:?}"
+        );
     }
 
     #[test]
     fn cli_runtime_without_command_is_invalid() {
-        let err = parse(
+        let err = parse_err(
             json_path(),
             r#"{"name": "x", "runtimes": [{"name": "c", "kind": "cli"}], "benchmarks": [{"name": "b"}]}"#,
-        )
-        .unwrap_err();
+        );
         assert!(matches!(err, Error::Invalid { .. }), "{err}");
+        let errors = invalid_errors(err);
+        assert!(
+            errors.iter().any(|e| e.starts_with("/runtimes/0/command:")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn command_on_a_wasm_runtime_is_invalid() {
+        let err = parse_err(
+            json_path(),
+            r#"{"name": "x", "runtimes": [{"name": "w", "kind": "wasmtime", "command": ["wasmtime"]}], "benchmarks": [{"name": "b", "module": "m", "export": "f"}]}"#,
+        );
+        let errors = invalid_errors(err);
+        assert!(
+            errors.iter().any(|e| e.contains("only for kind `cli`")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn validate_collects_every_semantic_error() {
+        let err = parse_err(
+            toml_path(),
+            indoc! {r#"
+                name = "x"
+                defaults = { runs = 0, timeout_ms = 0, sample_interval_ms = 0 }
+
+                [[runtimes]]
+                name = "dup"
+                kind = "cli"
+                command = ["echo"]
+
+                [[runtimes]]
+                name = "dup"
+                kind = "wasmtime"
+                command = ["wasmtime"]
+
+                [[tools]]
+                name = "empty"
+                command = []
+
+                [[benchmarks]]
+                name = "same"
+                module = "m.wasm"
+                export = "f"
+                runs = 0
+                ops_per_run = 0
+                runtimes = ["missing", "also-missing"]
+
+                [[benchmarks]]
+                name = "same"
+            "#},
+        );
+        let errors = invalid_errors(err);
+        let expected_prefixes = [
+            "/defaults/runs:",
+            "/defaults/timeout_ms:",
+            "/defaults/sample_interval_ms:",
+            "/tools/0/command:",
+            "/runtimes/1/name:",
+            "/runtimes/1/command:",
+            "/benchmarks/0/runs:",
+            "/benchmarks/0/ops_per_run:",
+            "/benchmarks/0/runtimes/0:",
+            "/benchmarks/0/runtimes/1:",
+            "/benchmarks/1/name:",
+            "/benchmarks/1:",
+        ];
+        for prefix in expected_prefixes {
+            assert!(
+                errors.iter().any(|e| e.starts_with(prefix)),
+                "missing {prefix} in {errors:?}"
+            );
+        }
+        assert!(errors.len() >= expected_prefixes.len(), "{errors:?}");
+    }
+
+    #[test]
+    fn toml_and_json_report_the_same_validation_errors() {
+        let toml = indoc! {r#"
+            name = "x"
+            defaults = { runs = 0 }
+            [[benchmarks]]
+            name = "a"
+            module = "m"
+            export = "f"
+            [[benchmarks]]
+            name = "a"
+        "#};
+        let json = r#"{"name": "x", "defaults": {"runs": 0}, "benchmarks": [{"name": "a", "module": "m", "export": "f"}, {"name": "a"}]}"#;
+        assert_eq!(
+            invalid_errors(parse_err(toml_path(), toml)),
+            invalid_errors(parse_err(json_path(), json))
+        );
+    }
+
+    #[test]
+    fn wrong_type_is_rejected() {
+        let err = parse_err(
+            json_path(),
+            r#"{"name": "x", "defaults": {"runs": "ten"}, "benchmarks": [{"name": "b", "module": "m", "export": "f"}]}"#,
+        );
+        assert!(is_type_error(&err), "{err}");
     }
 
     #[test]
     fn unsupported_extension_is_rejected() {
-        let err = parse(Path::new("suite.ini"), "").unwrap_err();
+        let err = parse_err(Path::new("suite.ini"), "");
         assert!(matches!(err, Error::UnknownFormat { .. }));
     }
 
@@ -849,15 +1242,28 @@ mod tests {
             ops_per_run: None,
             runtimes: Vec::new(),
             warmups: Some(0),
-            runs: Some(2),
+            runs: Some(PositiveU32::try_from(2).unwrap()),
             timeout_ms: None,
             expect: Expect::default(),
             load: None,
         };
         let settings = bench.settings(RunSettings::default());
         assert_eq!(settings.warmups, 0);
-        assert_eq!(settings.runs, 2);
-        assert_eq!(settings.timeout_ms, DEFAULT_TIMEOUT_MS);
+        assert_eq!(settings.runs.get(), 2);
+        assert_eq!(settings.timeout_ms.get(), DEFAULT_TIMEOUT_MS);
+    }
+
+    #[test]
+    fn positive_try_from_rejects_zero() {
+        assert!(PositiveU32::try_from(0).is_err());
+        assert_eq!(PositiveU32::try_from(1).unwrap().get(), 1);
+        assert!(PositiveU64::try_from(0).is_err());
+        assert_eq!(
+            PositiveU64::try_from(MIN_POSITIVE_COUNT).unwrap().get(),
+            MIN_POSITIVE_COUNT
+        );
+        assert!(NonEmpty::<u8>::try_from(&[][..]).is_err());
+        assert_eq!(NonEmpty::try_from([1u8].as_slice()).unwrap().items(), &[1]);
     }
 
     #[test]

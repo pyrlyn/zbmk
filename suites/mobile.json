@@ -1,7 +1,7 @@
 {
   "$schema": "../schema/zbmk-suite.schema.json",
   "name": "mobile-agent",
-  "description": "Agent-mode twin of mobile.toml: strict JSON, validated against the schema",
+  "description": "Agent-mode twin of mobile.toml: strict JSON, checked by the same Rust types as the TOML suite",
   "profile": "mobile",
   "defaults": { "warmups": 1, "runs": 10, "timeout_ms": 30000, "sample_interval_ms": 1 },
   "runtimes": [

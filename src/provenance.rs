@@ -9,10 +9,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use schemars::JsonSchema;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
 
 use crate::error::{Error, Result};
 use crate::measure::{self, Limits};
+use crate::sys;
 
 /// A version probe that takes longer is abandoned.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
@@ -47,27 +47,16 @@ pub struct BuildInfo {
 
 /// Reads host information; fields the OS does not expose are `"unknown"`.
 pub fn host_info() -> HostInfo {
-    let unknown = || "unknown".to_owned();
-    let system = System::new_with_specifics(
-        RefreshKind::nothing()
-            .with_cpu(CpuRefreshKind::nothing())
-            .with_memory(MemoryRefreshKind::nothing().with_ram()),
-    )
-    .ok();
-    let cpu_brand = system
-        .as_ref()
-        .and_then(|sys| sys.cpus().first().map(|cpu| cpu.brand().trim().to_owned()))
-        .filter(|brand| !brand.is_empty())
-        .unwrap_or_else(unknown);
+    let host = sys::host_snapshot();
     HostInfo {
-        os: System::name().unwrap_or_else(|_| unknown()),
-        os_version: System::long_os_version().unwrap_or_else(|_| unknown()),
-        kernel: System::kernel_version().unwrap_or_else(|_| unknown()),
-        arch: System::cpu_arch(),
-        cpu_brand,
-        physical_cores: System::physical_core_count().ok(),
-        logical_cores: std::thread::available_parallelism().ok().map(usize::from),
-        total_memory_bytes: system.as_ref().map_or(0, System::total_memory),
+        os: host.os,
+        os_version: host.os_version,
+        kernel: host.kernel,
+        arch: host.arch,
+        cpu_brand: host.cpu_brand,
+        physical_cores: host.physical_cores,
+        logical_cores: host.logical_cores,
+        total_memory_bytes: host.total_memory_bytes,
     }
 }
 

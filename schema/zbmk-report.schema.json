@@ -388,6 +388,18 @@
       ],
       "type": "object"
     },
+    "PositiveU32": {
+      "description": "A 32-bit integer that must be at least 1 after the suite is validated.\nZero is accepted during deserialization so every out-of-range field can be reported\ntogether.",
+      "format": "uint32",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "PositiveU64": {
+      "description": "A 64-bit integer that must be at least 1 after the suite is validated.\nZero is accepted during deserialization so every out-of-range field can be reported\ntogether.",
+      "format": "uint64",
+      "minimum": 1,
+      "type": "integer"
+    },
     "Profile": {
       "description": "What a suite is tuned for; decides which metrics the report puts first.",
       "oneOf": [
@@ -507,25 +519,19 @@
       "description": "Repetition and limits of one benchmark on one runtime.",
       "properties": {
         "runs": {
+          "$ref": "#/$defs/PositiveU32",
           "default": 10,
-          "description": "Measured runs.",
-          "format": "uint32",
-          "minimum": 1,
-          "type": "integer"
+          "description": "Measured runs."
         },
         "sample_interval_ms": {
+          "$ref": "#/$defs/PositiveU64",
           "default": 2,
-          "description": "Interval between RSS samples while a run is in progress.",
-          "format": "uint64",
-          "minimum": 1,
-          "type": "integer"
+          "description": "Interval between RSS samples while a run is in progress."
         },
         "timeout_ms": {
+          "$ref": "#/$defs/PositiveU64",
           "default": 60000,
-          "description": "A run that takes longer is killed and the case fails.",
-          "format": "uint64",
-          "minimum": 1,
-          "type": "integer"
+          "description": "A run that takes longer is killed and the case fails."
         },
         "warmups": {
           "default": 3,
