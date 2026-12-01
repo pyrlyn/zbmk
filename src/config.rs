@@ -687,7 +687,7 @@ fn default_sample_interval_ms() -> PositiveU64 {
     PositiveU64(DEFAULT_SAMPLE_INTERVAL_MS)
 }
 
-/// One runtime: a built-in Wasm adapter or a plain CLI.
+/// One runtime: a CLI, or one of the built-in Wasm adapters.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeConfig {
