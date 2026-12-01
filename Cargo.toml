@@ -12,7 +12,7 @@ publish = false
 # The binary crate's error type (main.rs only).
 anyhow = "1.0.105"
 # Command-line parsing (main.rs only).
-clap = { version = "4.6.10", features = ["derive"] }
+clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 # wait4(2): exit status, CPU time and peak RSS of a finished child in one call.
 libc = "0.2.191"
 # Generates the suite and report JSON Schemas from the Rust types.
@@ -20,13 +20,13 @@ schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 # SHA-256 of the config, guest modules and runtime binaries.
-sha2 = "0.11.3"
+sha2 = { version = "0.11.3", default-features = false }
 # RSS samples of the running child and host information; only the `system` feature.
 sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 # The library's error enum.
 thiserror = "2.0.21"
 # The human config format (TOML with comments).
-toml = "1.2.3"
+toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 
 [dev-dependencies]
 # Readable multi-line config fixtures in tests.

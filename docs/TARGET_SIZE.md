@@ -2,8 +2,8 @@
 
 What fills zbmk's `target/` directory, and what shrinks it, measured on 2026-12-01 on an
 Apple M3 Max (macOS 27.0.1, aarch64-apple-darwin), Rust 1.100.0. The baseline is commit
-`a486e88` (pull request #1). The "without jsonschema" numbers are from this change, on top
-of that commit.
+`a486e88` (pull request #1). Later rows are stacked on that commit: first dropping
+`jsonschema`, then turning off unused default features of crates that remain.
 
 ## Method
 
@@ -73,9 +73,36 @@ this change:
 4. **`debug = 0` in the dev profile** saves a little on top of `line-tables-only`, at the
    price of panic backtraces without line numbers.
 
+## After turning off unused default features
+
+On top of the change above, `clap` keeps `std`, `derive`, `help`, `usage` and
+`error-context`, and drops `color` and `suggestions`; `sha2` is used with no default
+features (the unused `oid` feature pulled `const-oid`); `toml` keeps `parse`, `serde` and
+`std`, and drops `display` because zbmk only reads TOML suites. The CLI is unchanged: the
+same flags and help text, without colour and typo suggestions.
+
+| | After dropping `jsonschema` | After unused features | Δ |
+| --- | --- | --- | --- |
+| Unique normal crates (`cargo tree -e normal`) | 54 | 45 | −9 |
+| `Cargo.lock` packages | 78 | 67 | −11 |
+| `target/` after dev + tests + release | 326 MiB (334 076 KiB) | 318 MiB (326 080 KiB) | **−8 MiB (−2%)** |
+| `debug/` | 209 MiB (213 864 KiB) | 205 MiB (209 528 KiB) | −4 MiB |
+| `release/` | 117 MiB (120 208 KiB) | 114 MiB (116 548 KiB) | −4 MiB |
+| Clean build time (the three commands) | 15.0 s | 14.6 s | −0.4 s |
+| Dev build only | 5.8 s | 5.9 s | +0.1 s |
+| Release build only | 7.1 s | 6.9 s | −0.2 s |
+| `debug/zbmk` | 8.5 MiB (8 872 456 B) | 8.2 MiB (8 649 944 B) | −0.2 MiB |
+| `release/zbmk` | 2.3 MiB (2 411 696 B) | 2.2 MiB (2 328 160 B) | −84 KiB |
+| Dist-equivalent `zbmk` (fat LTO, strip, abort) | 1.2 MiB (1 217 872 B) | 1.1 MiB (1 201 296 B) | −16 KiB |
+| Dist-equivalent build time | 17.3 s | 16.9 s | −0.4 s |
+
+The build-time differences are within run-to-run noise. The dependency cut is the point of
+this step; most of the remaining `target/` size is still `sysinfo` and its Apple `objc2-*`
+crates.
+
 ## Final state
 
-With `jsonschema` removed, a clean `cargo build`, `cargo test` and `cargo build --release`
-leaves **326 MiB** in `target/` instead of 693 MiB, finishes in **15 s** instead of 29 s,
-and produces a **2.3 MiB** release binary (1.2 MiB with the dist-equivalent flags) instead
-of 7.5 MiB (4.0 MiB).
+With `jsonschema` removed and unused default features turned off, a clean `cargo build`,
+`cargo test` and `cargo build --release` leaves **318 MiB** in `target/` instead of 693 MiB,
+finishes in **15 s** instead of 29 s, and produces a **2.2 MiB** release binary (1.1 MiB
+with the dist-equivalent flags) instead of 7.5 MiB (4.0 MiB).
