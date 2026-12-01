@@ -165,9 +165,16 @@ fn benchmark_table(out: &mut String, report: &Report, name: &str, cases: &[&Case
         let (class, status) = case_status_label(case.status);
         format!("<span class=\"{class}\">{status}</span>")
     });
-    let has_load = cases.iter().any(|case| case.load.is_some());
+    let has_load = cases
+        .iter()
+        .any(|case| case.load.is_some() || case.kind == crate::config::BenchmarkKind::HttpLoad);
+    let has_n2n = cases
+        .iter()
+        .any(|case| case.n2n.is_some() || case.kind == crate::config::BenchmarkKind::N2n);
     if has_load {
         emit_load_rows(out, cases);
+    } else if has_n2n {
+        emit_n2n_rows(out, cases);
     } else {
         emit_row(out, "Median wall", cases, |case| {
             metric_cell(case, |m| duration(m.wall_ns.p50))
@@ -358,6 +365,55 @@ fn emit_load_rows(out: &mut String, cases: &[&CaseResult]) {
     });
 }
 
+fn emit_n2n_rows(out: &mut String, cases: &[&CaseResult]) {
+    emit_row(out, "Transport", cases, |case| {
+        case.n2n
+            .as_ref()
+            .map(|n2n| escape(&n2n.transport))
+            .unwrap_or_else(|| note_or_dash(case))
+    });
+    emit_row(out, "Correctness", cases, |case| {
+        case.n2n
+            .as_ref()
+            .map(|n2n| format!("{:.3}", n2n.correctness_ratio))
+            .unwrap_or_else(|| "—".to_owned())
+    });
+    emit_row(out, "ok / mismatch / timeout / failed", cases, |case| {
+        case.n2n
+            .as_ref()
+            .map(|n2n| format!("{}/{}/{}/{}", n2n.ok, n2n.mismatch, n2n.timeout, n2n.failed))
+            .unwrap_or_else(|| "—".to_owned())
+    });
+    emit_row(out, "Exchange p50 (lower is better)", cases, |case| {
+        case.n2n
+            .as_ref()
+            .and_then(|n2n| n2n.exchange_ns)
+            .map(|s| duration(s.p50))
+            .unwrap_or_else(|| "—".to_owned())
+    });
+    emit_row(out, "Exchange p95", cases, |case| {
+        case.n2n
+            .as_ref()
+            .and_then(|n2n| n2n.exchange_ns)
+            .map(|s| duration(s.p95))
+            .unwrap_or_else(|| "—".to_owned())
+    });
+    emit_row(out, "Exchange p99", cases, |case| {
+        case.n2n
+            .as_ref()
+            .and_then(|n2n| n2n.exchange_ns)
+            .map(|s| duration(s.p99))
+            .unwrap_or_else(|| "—".to_owned())
+    });
+    emit_row(out, "Exchange max", cases, |case| {
+        case.n2n
+            .as_ref()
+            .and_then(|n2n| n2n.exchange_ns)
+            .map(|s| duration(s.max))
+            .unwrap_or_else(|| "—".to_owned())
+    });
+}
+
 fn load_cell(
     case: &CaseResult,
     concurrency: u32,
@@ -493,7 +549,7 @@ mod tests {
         use std::collections::BTreeMap;
 
         let report = Report {
-            format_version: 4,
+            format_version: 5,
             suite: SuiteInfo {
                 name: "four".into(),
                 description: None,
@@ -552,6 +608,7 @@ mod tests {
                 CaseResult {
                     benchmark: "fib-30".into(),
                     runtime: "wasmtime-aot".into(),
+                    kind: crate::config::BenchmarkKind::Invoke,
                     status: CaseStatus::Ok,
                     note: None,
                     command: Vec::new(),
@@ -562,10 +619,12 @@ mod tests {
                     metrics: None,
                     runs: Vec::new(),
                     load: None,
+                    n2n: None,
                 },
                 CaseResult {
                     benchmark: "fib-30".into(),
                     runtime: "kwa-aot".into(),
+                    kind: crate::config::BenchmarkKind::Invoke,
                     status: CaseStatus::Pending,
                     note: Some("pending (T17): kwa AOT compilation is not built yet".into()),
                     command: Vec::new(),
@@ -576,6 +635,7 @@ mod tests {
                     metrics: None,
                     runs: Vec::new(),
                     load: None,
+                    n2n: None,
                 },
             ],
             totals: Totals {

@@ -6,13 +6,13 @@ use std::collections::BTreeMap;
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
 
-use crate::config::{Profile, RunSettings, RuntimeGroup, RuntimeKind};
+use crate::config::{BenchmarkKind, Profile, RunSettings, RuntimeGroup, RuntimeKind};
 use crate::error::{Error, Result};
 use crate::provenance::{BuildInfo, HostInfo};
 use crate::stats::Summary;
 
 /// Version of the report layout; bumped on an incompatible change.
-pub const REPORT_FORMAT_VERSION: u32 = 4;
+pub const REPORT_FORMAT_VERSION: u32 = 5;
 /// `$id` written into the generated report schema.
 pub const REPORT_SCHEMA_ID: &str =
     "https://raw.githubusercontent.com/pyrlyn/zbmk/main/schema/zbmk-report.schema.json";
@@ -109,6 +109,9 @@ pub enum CaseStatus {
 pub struct CaseResult {
     pub benchmark: String,
     pub runtime: String,
+    /// `invoke`, `http_load`, or `n2n`. Lets a report consumer know which metric
+    /// block is meaningful; fields of other kinds are omitted or `null`.
+    pub kind: BenchmarkKind,
     pub status: CaseStatus,
     pub note: Option<String>,
     /// Full command line, program first.
@@ -125,6 +128,32 @@ pub struct CaseResult {
     /// Sustained-load results; present for a successful `http_load` case.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub load: Option<LoadResult>,
+    /// Node-to-node results; present for a successful `n2n` case. Invoke and
+    /// HTTP fields stay absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub n2n: Option<N2nResult>,
+}
+
+/// Result of a `kind = "n2n"` case. Lower exchange times are better.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct N2nResult {
+    pub transport: String,
+    pub concurrency: u32,
+    /// Times the message list was played on each connection.
+    pub count: u32,
+    /// `ok + mismatch + timeout + failed`.
+    pub exchanges: u64,
+    pub ok: u64,
+    pub mismatch: u64,
+    pub timeout: u64,
+    /// Connect/IO/crash errors that are not a clean timeout or a payload mismatch.
+    pub failed: u64,
+    /// `ok / exchanges`. 1.0 means every exchange matched.
+    pub correctness_ratio: f64,
+    /// Round-trip time from send to a complete matching reply, over `ok`
+    /// exchanges. Lower is better. Includes p50, p95, p99 and `max`.
+    /// `null` when no exchange succeeded.
+    pub exchange_ns: Option<crate::stats::Summary>,
 }
 
 /// Sustained HTTP load against one runtime.

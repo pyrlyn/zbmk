@@ -41,6 +41,7 @@ runs, then `runs` measured runs. Each run is a fresh process.
 | Sampled RSS | A sampler thread reads the child's RSS (`sysinfo`) every `sample_interval_ms`; the report has min / max / mean over all samples of the measured runs. |
 | Cold start | Wall time of the first run: process start to exit, nothing warm. |
 | TTFB | Time to first response, lower is better. For invoke cases: spawn to the first stdout byte (cold TTFB is that interval on the cold-start run, distinct from cold-start wall time). For HTTP: connect or request write to the first response byte; `cold_ttfb_ns` is the first request before warm-up. See [`docs/TTFB.md`](docs/TTFB.md). |
+| n2n exchange time | For `kind = "n2n"` only: round-trip time from send to a complete matching reply (p50, p95, p99, max; lower is better), plus correctness (`ok` / mismatch / timeout / failed). See [`docs/N2N.md`](docs/N2N.md). |
 | Statistics | Per metric over the measured runs: n, min, max, mean, sample stddev, p50, p95, p99 (linear interpolation between ranks). |
 | Throughput | `ops_per_run` / mean wall seconds (runs per second when `ops_per_run` is unset). |
 | Binary size | Size of the runtime executable after resolving symlinks, or of `size_path`. A script (a version-manager shim) is flagged in the report. |
@@ -147,7 +148,7 @@ expect = { stdout = "75025", mode = "last_token" }
 
 An agent writes JSON, runs `zbmk validate`, then `zbmk run --quiet --format json` and reads
 the report, whose layout is described by
-[`schema/zbmk-report.schema.json`](schema/zbmk-report.schema.json) (`format_version` 4).
+[`schema/zbmk-report.schema.json`](schema/zbmk-report.schema.json) (`format_version` 5).
 
 ### Any CLI
 
@@ -165,6 +166,29 @@ version_args = []               # skip the version probe
 name = "count-100k"
 args = ["i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done; echo $i"]
 expect = { stdout = "100000" }
+```
+
+### Node-to-node (`n2n`)
+
+A process under test exchanges messages with a peer over TCP or stdio pipes
+(not HTTP, not a one-shot command). zbmk is the peer by default. See
+[`docs/N2N.md`](docs/N2N.md) and [`suites/n2n.toml`](suites/n2n.toml).
+
+```toml
+[[benchmarks]]
+name = "echo-stdio"
+kind = "n2n"
+
+[benchmarks.n2n]
+transport = "stdio"
+command = ["/bin/sh", "-c", "while IFS= read -r line; do printf '%s\n' \"$line\"; done"]
+count = 8
+concurrency = 2
+
+[[benchmarks.n2n.messages]]
+send = "hello\n"
+expect = "hello\n"
+match = "line"
 ```
 
 ### Built-in runtime command lines
@@ -195,6 +219,7 @@ suite sets `group`, so every config is visible next to the others.
 | `suites/mobile.json` | mobile | the same, in agent mode |
 | `suites/cli.toml` | server | two `/bin/sh` programs; the CI smoke test |
 | `suites/four-engines.toml` | server | Wasmtime AOT, Wasmtime Pulley, kwa interpreter, kwa AOT (pending T17) and kwa register bytecode (pending until the step-1 build exists), on `fib-30`, `fib-40`, `blake3-1000x1kib` and an HTTP load. Every config is always a column; missing ones are `pending` or `unavailable` with a reason. |
+| `suites/n2n.toml` | server | A `kind = "n2n"` stdio line-echo against `/bin/sh` (see [`docs/N2N.md`](docs/N2N.md)). |
 
 The guests in `guests/` include hand-written WAT with no imports (so they run on kwa,
 which has no WASI yet), a BLAKE3 guest compiled from `guests/blake3/` to
@@ -231,6 +256,8 @@ What fills `target/` and what shrinks it, including the effect of dropping `json
 - The HTTP load case (`suites/four-engines.toml`, [`docs/HTTP_LOAD.md`](docs/HTTP_LOAD.md))
   is served by `wasmtime serve` from the committed `guests/http_hello.wasm`. kwa has no
   WASI yet, so those columns are unavailable until step 5; kwa AOT stays pending (T17).
+- An `n2n` case (`suites/n2n.toml`, [`docs/N2N.md`](docs/N2N.md)) talks to a host
+  process over TCP or stdio. It is not a Wasm guest; kwa sockets are out of scope.
 - RSS sampling misses processes that finish within one interval; `peak_rss_bytes` (from the
   OS) covers them. The sampler adds a little CPU load of its own on the host.
 - Binary size is the size of one file; a runtime that loads shared libraries (WasmEdge) is

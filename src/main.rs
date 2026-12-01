@@ -286,6 +286,12 @@ fn print_summary(report: &Report) {
                     case.benchmark, case.runtime, status
                 );
             }
+            None if case.n2n.is_some() => {
+                println!(
+                    "{:<16} {:<10} {:>7} (see n2n table)",
+                    case.benchmark, case.runtime, status
+                );
+            }
             None => println!(
                 "{:<16} {:<10} {:>7} {}",
                 case.benchmark,
@@ -296,10 +302,60 @@ fn print_summary(report: &Report) {
         }
     }
     print_load_summary(report);
+    print_n2n_summary(report);
     println!(
         "\n{} ok, {} failed, {} pending, {} unavailable",
         report.totals.ok, report.totals.failed, report.totals.pending, report.totals.unavailable
     );
+}
+
+fn print_n2n_summary(report: &Report) {
+    if !report.cases.iter().any(|case| case.n2n.is_some()) {
+        return;
+    }
+    println!();
+    println!(
+        "{:<16} {:<16} {:>8} {:>8} {:>10} {:>10} {:>10} {:>10} {:>12} {:>12} {:>12} {:>12}",
+        "benchmark",
+        "runtime",
+        "transp",
+        "c",
+        "ok",
+        "mismatch",
+        "timeout",
+        "failed",
+        "correct",
+        "ex p50",
+        "ex p99",
+        "ex max"
+    );
+    for case in &report.cases {
+        let Some(n2n) = &case.n2n else {
+            continue;
+        };
+        let summary = n2n.exchange_ns;
+        println!(
+            "{:<16} {:<16} {:>8} {:>8} {:>10} {:>10} {:>10} {:>10} {:>12.3} {:>12} {:>12} {:>12}",
+            case.benchmark,
+            case.runtime,
+            n2n.transport,
+            n2n.concurrency,
+            n2n.ok,
+            n2n.mismatch,
+            n2n.timeout,
+            n2n.failed,
+            n2n.correctness_ratio,
+            summary
+                .map(|s| duration(s.p50))
+                .unwrap_or_else(|| "-".into()),
+            summary
+                .map(|s| duration(s.p99))
+                .unwrap_or_else(|| "-".into()),
+            summary
+                .map(|s| duration(s.max))
+                .unwrap_or_else(|| "-".into()),
+        );
+    }
 }
 
 fn print_load_summary(report: &Report) {

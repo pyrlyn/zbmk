@@ -277,6 +277,9 @@ pub enum BenchmarkKind {
     Invoke,
     /// Start the module as an HTTP server and measure sustained load.
     HttpLoad,
+    /// A node that exchanges messages with a peer over TCP or stdio (not HTTP,
+    /// not a one-shot command). See [`N2nSettings`].
+    N2n,
 }
 
 fn default_load_path() -> String {
@@ -335,6 +338,95 @@ impl LoadSettings {
             &self.concurrency
         }
     }
+}
+
+/// Transport of an `n2n` benchmark.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum N2nTransport {
+    /// TCP on localhost. The node listens; `{addr}` and `{port}` are filled in `command`.
+    #[default]
+    Tcp,
+    /// The node is spawned with piped stdin/stdout; zbmk is the peer.
+    Stdio,
+}
+
+impl N2nTransport {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Tcp => "tcp",
+            Self::Stdio => "stdio",
+        }
+    }
+}
+
+/// How an `n2n` reply is compared with `expect`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum N2nMatch {
+    /// The whole reply must equal `expect` byte for byte.
+    #[default]
+    Exact,
+    /// Compare as a line, ignoring a trailing CR/LF.
+    Line,
+}
+
+/// One request/response in an `n2n` script.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct N2nMessage {
+    /// Bytes to send (typically ending in a newline).
+    pub send: String,
+    /// Expected reply.
+    pub expect: String,
+    /// How `expect` is compared. Serialized as `match`.
+    #[serde(default, rename = "match")]
+    pub match_mode: N2nMatch,
+}
+
+fn default_n2n_count() -> u32 {
+    crate::n2n::N2N_DEFAULT_COUNT
+}
+fn default_n2n_concurrency() -> u32 {
+    crate::n2n::N2N_DEFAULT_CONCURRENCY
+}
+fn default_n2n_exchange_timeout_ms() -> u64 {
+    crate::n2n::N2N_DEFAULT_EXCHANGE_TIMEOUT_MS
+}
+fn default_n2n_ready_timeout_ms() -> u64 {
+    crate::n2n::N2N_DEFAULT_READY_TIMEOUT_MS
+}
+
+/// Settings of a `kind = "n2n"` benchmark.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct N2nSettings {
+    /// Command of the node under test. Placeholders: `{addr}`, `{port}`.
+    pub command: Vec<String>,
+    /// Optional second process (a real peer). When omitted, zbmk acts as the peer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_command: Option<Vec<String>>,
+    /// TCP or stdio pipes.
+    #[serde(default)]
+    pub transport: N2nTransport,
+    /// Payloads and expected replies, played in order.
+    pub messages: Vec<N2nMessage>,
+    /// How many times to play `messages` on each connection.
+    #[serde(default = "default_n2n_count")]
+    #[schemars(range(min = 1))]
+    pub count: u32,
+    /// Parallel connections (TCP) or node processes (stdio).
+    #[serde(default = "default_n2n_concurrency")]
+    #[schemars(range(min = 1))]
+    pub concurrency: u32,
+    /// Per-exchange timeout, in milliseconds.
+    #[serde(default = "default_n2n_exchange_timeout_ms")]
+    #[schemars(range(min = 1))]
+    pub exchange_timeout_ms: u64,
+    /// How long to wait for a TCP node to accept connections, in milliseconds.
+    #[serde(default = "default_n2n_ready_timeout_ms")]
+    #[schemars(range(min = 1))]
+    pub ready_timeout_ms: u64,
 }
 
 /// How expected output is compared with the actual output.
@@ -463,7 +555,7 @@ impl Suite {
                     && runtime.status == DeclaredStatus::Auto
                     && (bench.runtimes.is_empty() || bench.runtimes.contains(&runtime.name))
             });
-            if needs_module && bench.module.is_none() {
+            if needs_module && bench.module.is_none() && bench.kind != BenchmarkKind::N2n {
                 errors.push(format!(
                     "{prefix}: benchmark `{}` runs on a Wasm runtime and needs `module`",
                     bench.name
@@ -492,6 +584,46 @@ impl Suite {
             {
                 errors.push(format!(
                     "{prefix}/load: benchmark `{}` has a load concurrency of 0",
+                    bench.name
+                ));
+            }
+            if bench.kind == BenchmarkKind::N2n {
+                match &bench.n2n {
+                    None => errors.push(format!(
+                        "{prefix}/n2n: benchmark `{}` is `n2n` and needs an `n2n` table",
+                        bench.name
+                    )),
+                    Some(n2n) => {
+                        if n2n.command.is_empty() {
+                            errors.push(format!(
+                                "{prefix}/n2n/command: benchmark `{}` is `n2n` and needs a non-empty `n2n.command`",
+                                bench.name
+                            ));
+                        }
+                        if n2n.messages.is_empty() {
+                            errors.push(format!(
+                                "{prefix}/n2n/messages: benchmark `{}` is `n2n` and needs at least one message",
+                                bench.name
+                            ));
+                        }
+                        if n2n.concurrency == 0 {
+                            errors.push(format!(
+                                "{prefix}/n2n/concurrency: benchmark `{}` has n2n concurrency of 0",
+                                bench.name
+                            ));
+                        }
+                        if n2n.count == 0 {
+                            errors.push(format!(
+                                "{prefix}/n2n/count: benchmark `{}` has n2n count of 0",
+                                bench.name
+                            ));
+                        }
+                    }
+                }
+            }
+            if bench.n2n.is_some() && bench.kind != BenchmarkKind::N2n {
+                errors.push(format!(
+                    "{prefix}/n2n: benchmark `{}` sets `n2n` but is not `kind = \"n2n\"`",
                     bench.name
                 ));
             }
@@ -664,6 +796,9 @@ pub struct Benchmark {
     /// Settings for `kind = "http_load"`. Defaults apply when this is omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub load: Option<LoadSettings>,
+    /// Settings for `kind = "n2n"`. Required when the kind is `n2n`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub n2n: Option<N2nSettings>,
 }
 
 fn is_invoke_kind(kind: &BenchmarkKind) -> bool {
@@ -1246,6 +1381,7 @@ mod tests {
             timeout_ms: None,
             expect: Expect::default(),
             load: None,
+            n2n: None,
         };
         let settings = bench.settings(RunSettings::default());
         assert_eq!(settings.warmups, 0);
@@ -1338,6 +1474,143 @@ mod tests {
             &LOAD_CONCURRENCY
         );
         assert!(suite.benchmarks[0].export.is_none());
+    }
+
+    #[test]
+    fn n2n_suite_parses_from_toml_and_json() {
+        let toml = parse(
+            toml_path(),
+            indoc! {r#"
+                name = "n2n"
+                [[runtimes]]
+                name = "sh"
+                kind = "cli"
+                command = ["/bin/sh", "-c", "{args}"]
+                [[benchmarks]]
+                name = "echo"
+                kind = "n2n"
+                [benchmarks.n2n]
+                transport = "stdio"
+                command = ["/bin/echo-node", "--stdio"]
+                count = 4
+                concurrency = 2
+                [[benchmarks.n2n.messages]]
+                send = "ping\n"
+                expect = "ping\n"
+                match = "line"
+            "#},
+        )
+        .unwrap();
+        assert_eq!(toml.benchmarks[0].kind, BenchmarkKind::N2n);
+        let n2n = toml.benchmarks[0].n2n.as_ref().unwrap();
+        assert_eq!(n2n.transport, N2nTransport::Stdio);
+        assert_eq!(n2n.count, 4);
+        assert_eq!(n2n.concurrency, 2);
+        assert_eq!(n2n.messages[0].match_mode, N2nMatch::Line);
+        assert_eq!(
+            n2n.messages[0].send,
+            "ping
+"
+        );
+
+        let json = parse(
+            Path::new("suite.json"),
+            r#"{
+                "name": "n2n",
+                "runtimes": [{"name": "sh", "kind": "cli", "command": ["/bin/sh", "-c", "{args}"]}],
+                "benchmarks": [{
+                    "name": "echo",
+                    "kind": "n2n",
+                    "n2n": {
+                        "transport": "tcp",
+                        "command": ["./node", "--listen", "{addr}"],
+                        "messages": [{"send": "a\n", "expect": "a\n"}]
+                    }
+                }]
+            }"#,
+        )
+        .unwrap();
+        let n2n = json.benchmarks[0].n2n.as_ref().unwrap();
+        assert_eq!(n2n.transport, N2nTransport::Tcp);
+        assert_eq!(n2n.count, crate::n2n::N2N_DEFAULT_COUNT);
+        assert_eq!(n2n.messages[0].match_mode, N2nMatch::Exact);
+    }
+
+    #[test]
+    fn n2n_without_table_or_messages_is_invalid() {
+        let err = parse(
+            toml_path(),
+            indoc! {r#"
+                name = "x"
+                [[runtimes]]
+                name = "sh"
+                kind = "cli"
+                command = ["/bin/sh", "-c", "{args}"]
+                [[benchmarks]]
+                name = "echo"
+                kind = "n2n"
+            "#},
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("needs an `n2n` table"), "{err}");
+
+        let err = parse(
+            toml_path(),
+            indoc! {r#"
+                name = "x"
+                [[runtimes]]
+                name = "sh"
+                kind = "cli"
+                command = ["/bin/sh", "-c", "{args}"]
+                [[benchmarks]]
+                name = "echo"
+                kind = "n2n"
+                n2n = { command = ["/bin/true"], messages = [] }
+            "#},
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("at least one message"), "{err}");
+    }
+
+    #[test]
+    fn n2n_table_on_invoke_and_unknown_kind_are_rejected() {
+        let err = parse(
+            toml_path(),
+            indoc! {r#"
+                name = "x"
+                [[runtimes]]
+                name = "sh"
+                kind = "cli"
+                command = ["/bin/sh", "-c", "{args}"]
+                [[benchmarks]]
+                name = "oops"
+                n2n = { command = ["/bin/true"], messages = [{ send = "a", expect = "a" }] }
+            "#},
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("sets `n2n`"), "{err}");
+
+        let err = parse(
+            toml_path(),
+            indoc! {r#"
+                name = "x"
+                [[runtimes]]
+                name = "sh"
+                kind = "cli"
+                command = ["/bin/sh", "-c", "{args}"]
+                [[benchmarks]]
+                name = "oops"
+                kind = "command"
+            "#},
+        )
+        .unwrap_err();
+        let text = err.to_string();
+        assert!(
+            text.contains("command")
+                || text.contains("unknown")
+                || text.contains("unknown variant"),
+            "{err}"
+        );
     }
 
     #[test]

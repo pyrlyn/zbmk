@@ -20,6 +20,26 @@
         }
       ]
     },
+    "BenchmarkKind": {
+      "description": "What one benchmark does.",
+      "oneOf": [
+        {
+          "const": "invoke",
+          "description": "Call an exported function (or run a CLI template). The default.",
+          "type": "string"
+        },
+        {
+          "const": "http_load",
+          "description": "Start the module as an HTTP server and measure sustained load.",
+          "type": "string"
+        },
+        {
+          "const": "n2n",
+          "description": "A node that exchanges messages with a peer over TCP or stdio (not HTTP,\nnot a one-shot command). See [`N2nSettings`].",
+          "type": "string"
+        }
+      ]
+    },
     "BuildInfo": {
       "description": "How zbmk itself was built.",
       "properties": {
@@ -72,6 +92,10 @@
           },
           "type": "array"
         },
+        "kind": {
+          "$ref": "#/$defs/BenchmarkKind",
+          "description": "`invoke`, `http_load`, or `n2n`. Lets a report consumer know which metric\nblock is meaningful; fields of other kinds are omitted or `null`."
+        },
         "load": {
           "anyOf": [
             {
@@ -106,6 +130,17 @@
             "null"
           ]
         },
+        "n2n": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/N2nResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Node-to-node results; present for a successful `n2n` case. Invoke and\nHTTP fields stay absent."
+        },
         "note": {
           "type": [
             "string",
@@ -132,6 +167,7 @@
       "required": [
         "benchmark",
         "runtime",
+        "kind",
         "status",
         "command",
         "settings",
@@ -396,6 +432,80 @@
         "peak_rss_bytes",
         "ops_per_run",
         "throughput_per_s"
+      ],
+      "type": "object"
+    },
+    "N2nResult": {
+      "description": "Result of a `kind = \"n2n\"` case. Lower exchange times are better.",
+      "properties": {
+        "concurrency": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "correctness_ratio": {
+          "description": "`ok / exchanges`. 1.0 means every exchange matched.",
+          "format": "double",
+          "type": "number"
+        },
+        "count": {
+          "description": "Times the message list was played on each connection.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "exchange_ns": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Summary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Round-trip time from send to a complete matching reply, over `ok`\nexchanges. Lower is better. Includes p50, p95, p99 and `max`.\n`null` when no exchange succeeded."
+        },
+        "exchanges": {
+          "description": "`ok + mismatch + timeout + failed`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "description": "Connect/IO/crash errors that are not a clean timeout or a payload mismatch.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mismatch": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ok": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "timeout": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "transport": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "transport",
+        "concurrency",
+        "count",
+        "exchanges",
+        "ok",
+        "mismatch",
+        "timeout",
+        "failed",
+        "correctness_ratio"
       ],
       "type": "object"
     },
