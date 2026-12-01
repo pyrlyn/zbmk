@@ -1,6 +1,6 @@
 # zbmk
 
-A benchmark framework for WebAssembly runtimes and any command-line program, written in Rust.
+A benchmark framework for any CLI, written in Rust.
 It runs the same programs on several runtimes (wasmtime, Wasmer, wasm3, WasmEdge,
 [kwa](https://github.com/pyrlyn/kwa), or any CLI), checks that every run printed the right
 answer, measures time, CPU and memory, records exactly what produced the numbers, and writes
