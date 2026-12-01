@@ -10,6 +10,7 @@ pub mod error;
 pub mod html;
 pub mod load;
 pub mod measure;
+pub mod n2n;
 pub mod provenance;
 pub mod report;
 pub mod runner;

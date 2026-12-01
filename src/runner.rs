@@ -371,6 +371,7 @@ fn run_case(
     let mut case = CaseResult {
         benchmark: bench.name.clone(),
         runtime: runtime.info.name.clone(),
+        kind: bench.kind,
         status: CaseStatus::Unavailable,
         note: None,
         command: Vec::new(),
@@ -381,6 +382,7 @@ fn run_case(
         metrics: None,
         runs: Vec::new(),
         load: None,
+        n2n: None,
     };
     match runtime.info.status {
         Availability::Pending => {
@@ -397,6 +399,9 @@ fn run_case(
     }
     if bench.kind == BenchmarkKind::HttpLoad {
         return run_http_case(bench, runtime, module, case, cwd);
+    }
+    if bench.kind == BenchmarkKind::N2n {
+        return run_n2n_case(bench, case, cwd);
     }
     let Some(program) = runtime.path.as_ref() else {
         case.note = runtime.info.note.clone();
@@ -475,6 +480,32 @@ fn run_case(
     } else {
         CaseStatus::Failed
     };
+    case
+}
+
+fn run_n2n_case(bench: &Benchmark, mut case: CaseResult, cwd: &Path) -> CaseResult {
+    let Some(settings) = bench.n2n.clone() else {
+        case.status = CaseStatus::Failed;
+        case.note = Some("n2n needs an `n2n` table".to_owned());
+        return case;
+    };
+    case.command = settings.command.clone();
+    match crate::n2n::run(&settings, cwd) {
+        Ok(result) => {
+            let failed_exchanges = result.mismatch + result.timeout + result.failed;
+            case.n2n = Some(result);
+            if failed_exchanges == 0 {
+                case.status = CaseStatus::Ok;
+            } else {
+                case.status = CaseStatus::Failed;
+                case.note = Some("one or more n2n exchanges did not match".to_owned());
+            }
+        }
+        Err(reason) => {
+            case.status = CaseStatus::Failed;
+            case.note = Some(reason);
+        }
+    }
     case
 }
 

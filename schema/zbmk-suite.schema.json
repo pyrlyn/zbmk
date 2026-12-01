@@ -49,6 +49,17 @@
             "null"
           ]
         },
+        "n2n": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/N2nSettings"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Settings for `kind = \"n2n\"`. Required when the kind is `n2n`."
+        },
         "name": {
           "description": "Unique name.",
           "type": "string"
@@ -114,6 +125,11 @@
         {
           "const": "http_load",
           "description": "Start the module as an HTTP server and measure sustained load.",
+          "type": "string"
+        },
+        {
+          "const": "n2n",
+          "description": "A node that exchanges messages with a peer over TCP or stdio (not HTTP,\nnot a one-shot command). See [`N2nSettings`].",
           "type": "string"
         }
       ]
@@ -256,6 +272,128 @@
         {
           "const": "pending",
           "description": "Use this for a runtime that is expected soon (for example kwa register bytecode).",
+          "type": "string"
+        }
+      ]
+    },
+    "N2nMatch": {
+      "description": "How an `n2n` reply is compared with `expect`.",
+      "oneOf": [
+        {
+          "const": "exact",
+          "description": "The whole reply must equal `expect` byte for byte.",
+          "type": "string"
+        },
+        {
+          "const": "line",
+          "description": "Compare as a line, ignoring a trailing CR/LF.",
+          "type": "string"
+        }
+      ]
+    },
+    "N2nMessage": {
+      "additionalProperties": false,
+      "description": "One request/response in an `n2n` script.",
+      "properties": {
+        "expect": {
+          "description": "Expected reply.",
+          "type": "string"
+        },
+        "match": {
+          "$ref": "#/$defs/N2nMatch",
+          "default": "exact",
+          "description": "How `expect` is compared. Serialized as `match`."
+        },
+        "send": {
+          "description": "Bytes to send (typically ending in a newline).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "send",
+        "expect"
+      ],
+      "type": "object"
+    },
+    "N2nSettings": {
+      "additionalProperties": false,
+      "description": "Settings of a `kind = \"n2n\"` benchmark.",
+      "properties": {
+        "command": {
+          "description": "Command of the node under test. Placeholders: `{addr}`, `{port}`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "concurrency": {
+          "default": 1,
+          "description": "Parallel connections (TCP) or node processes (stdio).",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "count": {
+          "default": 1,
+          "description": "How many times to play `messages` on each connection.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "exchange_timeout_ms": {
+          "default": 1000,
+          "description": "Per-exchange timeout, in milliseconds.",
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "messages": {
+          "description": "Payloads and expected replies, played in order.",
+          "items": {
+            "$ref": "#/$defs/N2nMessage"
+          },
+          "type": "array"
+        },
+        "peer_command": {
+          "description": "Optional second process (a real peer). When omitted, zbmk acts as the peer.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "ready_timeout_ms": {
+          "default": 10000,
+          "description": "How long to wait for a TCP node to accept connections, in milliseconds.",
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "transport": {
+          "$ref": "#/$defs/N2nTransport",
+          "default": "tcp",
+          "description": "TCP or stdio pipes."
+        }
+      },
+      "required": [
+        "command",
+        "messages"
+      ],
+      "type": "object"
+    },
+    "N2nTransport": {
+      "description": "Transport of an `n2n` benchmark.",
+      "oneOf": [
+        {
+          "const": "tcp",
+          "description": "TCP on localhost. The node listens; `{addr}` and `{port}` are filled in `command`.",
+          "type": "string"
+        },
+        {
+          "const": "stdio",
+          "description": "The node is spawned with piped stdin/stdout; zbmk is the peer.",
           "type": "string"
         }
       ]

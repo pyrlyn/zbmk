@@ -1,0 +1,32 @@
+# Node-to-node exchanges. zbmk is the peer: it sends lines and checks replies.
+# The node under test is a /bin/sh line echo (no extra tools).
+name = "n2n"
+description = "Node-to-node (stdio) line echo"
+profile = "server"
+
+[[runtimes]]
+name = "sh"
+kind = "cli"
+command = ["/bin/sh", "-c", "{args}"]
+version_args = []    # /bin/sh has no portable version flag
+
+[[benchmarks]]
+name = "echo-stdio"
+kind = "n2n"
+
+[benchmarks.n2n]
+transport = "stdio"
+command = ["/bin/sh", "-c", "while IFS= read -r line; do printf '%s\n' \"$line\"; done"]
+count = 8
+concurrency = 2
+exchange_timeout_ms = 1000
+
+[[benchmarks.n2n.messages]]
+send = "hello\n"
+expect = "hello\n"
+match = "line"
+
+[[benchmarks.n2n.messages]]
+send = "second\n"
+expect = "second\n"
+match = "line"
