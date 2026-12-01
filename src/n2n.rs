@@ -347,32 +347,26 @@ fn reply_matches(message: &N2nMessage, reply: &[u8]) -> bool {
     }
 }
 
+#[cfg(unix)]
 fn set_nonblocking(stdout: &std::process::ChildStdout) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsRawFd;
-        let fd = stdout.as_raw_fd();
-        // SAFETY: `fd` is a live pipe end we own; fcntl F_GETFL/F_SETFL is well-defined.
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL, 0) };
-        if flags < 0 {
-            return Err(format!(
-                "fcntl F_GETFL: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        let ret = unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) };
-        if ret < 0 {
-            return Err(format!(
-                "fcntl F_SETFL: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        Ok(())
+    use std::os::fd::AsRawFd;
+    let fd = stdout.as_raw_fd();
+    // SAFETY: `fd` is a live pipe end we own; fcntl F_GETFL/F_SETFL is well-defined.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL, 0) };
+    if flags < 0 {
+        return Err(format!(
+            "fcntl F_GETFL: {}",
+            std::io::Error::last_os_error()
+        ));
     }
-    #[cfg(windows)]
-    {
-        crate::win::set_pipe_nonblocking(stdout)
+    let ret = unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) };
+    if ret < 0 {
+        return Err(format!(
+            "fcntl F_SETFL: {}",
+            std::io::Error::last_os_error()
+        ));
     }
+    Ok(())
 }
 
 fn expand(template: &[String], addr: &str, port: &str) -> Vec<String> {
