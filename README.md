@@ -142,7 +142,7 @@ expect = { stdout = "75025", mode = "last_token" }
 
 An agent writes JSON, runs `zbmk validate`, then `zbmk run --quiet --format json` and reads
 the report, whose layout is described by
-[`schema/zbmk-report.schema.json`](schema/zbmk-report.schema.json) (`format_version` 3).
+[`schema/zbmk-report.schema.json`](schema/zbmk-report.schema.json) (`format_version` 4).
 
 ### Any CLI
 

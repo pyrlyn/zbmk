@@ -12,7 +12,7 @@ use crate::provenance::{BuildInfo, HostInfo};
 use crate::stats::Summary;
 
 /// Version of the report layout; bumped on an incompatible change.
-pub const REPORT_FORMAT_VERSION: u32 = 3;
+pub const REPORT_FORMAT_VERSION: u32 = 4;
 /// `$id` written into the generated report schema.
 pub const REPORT_SCHEMA_ID: &str =
     "https://raw.githubusercontent.com/pyrlyn/zbmk/main/schema/zbmk-report.schema.json";
@@ -152,14 +152,26 @@ pub struct LoadLevel {
     pub rps: f64,
     /// Full request duration (write of the request to the last byte of the
     /// response) over successful requests in the measured window. Lower is better.
-    /// `null` when no request succeeded.
+    /// Same data as `request_duration_ns`. `null` when no request succeeded.
     pub latency_ns: Option<crate::stats::Summary>,
+    /// Full request duration over successful requests in the measured window,
+    /// HTTP cases only (not present on invoke cases). Lower is better.
+    /// p50 / p95 / p99 and `max` (the single longest request). `null` when no
+    /// request succeeded.
+    pub request_duration_ns: Option<crate::stats::Summary>,
     /// Time to first response byte, from connect start (new connection) or request
     /// write start (keep-alive), over successful requests in the measured window.
     /// Lower is better. `null` when no request succeeded.
     pub ttfb_ns: Option<crate::stats::Summary>,
     /// Peak RSS of the server process during this level, in bytes.
     pub peak_rss_bytes: u64,
+}
+
+impl LoadLevel {
+    /// Request duration summary; prefers `request_duration_ns`, falls back to `latency_ns`.
+    pub fn request_duration_or_latency(&self) -> Option<crate::stats::Summary> {
+        self.request_duration_ns.or(self.latency_ns)
+    }
 }
 
 /// Raw numbers of one run.

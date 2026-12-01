@@ -242,7 +242,7 @@
               "type": "null"
             }
           ],
-          "description": "Full request duration (write of the request to the last byte of the\nresponse) over successful requests in the measured window. Lower is better.\n`null` when no request succeeded."
+          "description": "Full request duration (write of the request to the last byte of the\nresponse) over successful requests in the measured window. Lower is better.\nSame data as `request_duration_ns`. `null` when no request succeeded."
         },
         "ok": {
           "format": "uint64",
@@ -254,6 +254,17 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "request_duration_ns": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Summary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Full request duration over successful requests in the measured window,\nHTTP cases only (not present on invoke cases). Lower is better.\np50 / p95 / p99 and `max` (the single longest request). `null` when no\nrequest succeeded."
         },
         "requests": {
           "format": "uint64",
