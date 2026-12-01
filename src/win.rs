@@ -116,6 +116,7 @@ struct JobObjectExtendedLimitInformation {
 
 /// `SYSTEM_LOGICAL_PROCESSOR_INFORMATION` (the `Relationship` field is what we read).
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct SystemLogicalProcessorInformation {
     processor_mask: usize,
     relationship: DWORD,
