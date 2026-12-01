@@ -1,4 +1,4 @@
-//! zbmk: a benchmark framework for Wasm runtimes and any CLI. The crate root is an index; each
+//! zbmk: a benchmark framework for any CLI. The crate root is an index; each
 //! module owns one concept. The binary (`main.rs`) parses arguments, prints and writes files.
 
 #[cfg(not(any(unix, windows)))]

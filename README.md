@@ -1,10 +1,10 @@
 # zbmk
 
 A benchmark framework for any CLI, written in Rust.
-It runs the same programs on several runtimes (wasmtime, Wasmer, wasm3, WasmEdge,
-[kwa](https://github.com/pyrlyn/kwa), or any CLI), checks that every run printed the right
-answer, measures time, CPU and memory, records exactly what produced the numbers, and writes
-an HTML report for people and a JSON report for agents.
+It runs the same programs on any command-line tool (optional Wasm runtimes such as wasmtime,
+Wasmer, wasm3, WasmEdge and [kwa](https://github.com/pyrlyn/kwa) are examples), checks that
+every run printed the right answer, measures time, CPU and memory, records exactly what
+produced the numbers, and writes an HTML report for people and a JSON report for agents.
 
 ## Quick start
 
@@ -220,14 +220,16 @@ suite sets `group`, so every config is visible next to the others.
 
 ## Example suites and guests
 
+The `cli` and `n2n` suites need only a shell. The others are optional examples that compare Wasm runtimes.
+
 | File | Profile | Benchmarks |
 | --- | --- | --- |
+| `suites/cli.toml` | server | two `/bin/sh` programs; the CI smoke test |
+| `suites/n2n.toml` | server | A `kind = "n2n"` stdio line-echo against `/bin/sh` (see [`docs/N2N.md`](docs/N2N.md)). |
 | `suites/server.toml` | server | `fib-30`, `fib-35`, `fib-40`, `xorshift-10m` (10 M loop iterations), `fnv-10mib` (FNV-1a over 1 MiB of linear memory, 10 rounds) |
 | `suites/mobile.toml` | mobile | `fib-20`, `fib-25`, `fib-30` |
 | `suites/mobile.json` | mobile | the same, in agent mode |
-| `suites/cli.toml` | server | two `/bin/sh` programs; the CI smoke test |
 | `suites/four-engines.toml` | server | Wasmtime AOT, Wasmtime Pulley, kwa interpreter, kwa AOT (pending T17) and kwa register bytecode (pending until the step-1 build exists), on `fib-30`, `fib-40`, `blake3-1000x1kib` and an HTTP load. Every config is always a column; missing ones are `pending` or `unavailable` with a reason. |
-| `suites/n2n.toml` | server | A `kind = "n2n"` stdio line-echo against `/bin/sh` (see [`docs/N2N.md`](docs/N2N.md)). |
 
 The guests in `guests/` include hand-written WAT with no imports (so they run on kwa,
 which has no WASI yet), a BLAKE3 guest compiled from `guests/blake3/` to

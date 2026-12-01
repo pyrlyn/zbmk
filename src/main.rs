@@ -21,11 +21,7 @@ const EXIT_CASES_FAILED: u8 = 1;
 const DEFAULT_OUT_DIR: &str = "zbmk-out";
 
 #[derive(Parser)]
-#[command(
-    name = "zbmk",
-    version,
-    about = "Benchmark framework for Wasm runtimes and any CLI"
-)]
+#[command(name = "zbmk", version, about = "Benchmark framework for any CLI")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
