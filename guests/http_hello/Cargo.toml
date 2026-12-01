@@ -13,3 +13,13 @@ wasi = "0.14"
 
 [lib]
 crate-type = ["cdylib"]
+
+[package.metadata.component]
+package = "zbmk:http-hello"
+proxy = true
+
+[profile.release]
+lto = true
+opt-level = "s"
+strip = "symbols"
+panic = "abort"

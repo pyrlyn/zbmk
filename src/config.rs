@@ -866,6 +866,13 @@ mod tests {
         let mut count = 0;
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
+            // Skip artifacts such as `.zbmk-precompile/` left next to the suite.
+            let is_suite = path
+                .extension()
+                .is_some_and(|ext| ext == "toml" || ext == "json");
+            if !is_suite {
+                continue;
+            }
             load(&path).unwrap_or_else(|err| panic!("{err}"));
             count += 1;
         }

@@ -19,16 +19,16 @@ During the measured window the built-in load client records:
 - request latency p50, p95 and p99
 - peak RSS of the **server** process (sampled while the load runs)
 
-The four engine columns are always present. A config that cannot serve is
+The engine columns are always present. A config that cannot serve is
 marked `pending` or `unavailable` with a reason, never silently omitted.
 
 ## Engines
 
 | Config | How the server is started | Typical status today |
 | --- | --- | --- |
-| Wasmtime AOT | `wasmtime compile` to `.cwasm`, then `wasmtime serve --allow-precompiled --addr 127.0.0.1:<port>` | ok once the guest component is built |
+| Wasmtime AOT | `wasmtime compile` to `.cwasm`, then `wasmtime serve --allow-precompiled --addr 127.0.0.1:<port>` | ok when `guests/http_hello.wasm` is present |
 | kwa AOT | not implemented (roadmap T17) | `pending (T17)` |
-| Wasmtime Pulley | `wasmtime serve --target pulley64 --addr 127.0.0.1:<port>` if the installed wasmtime accepts that target | ok once the guest is built, otherwise the same missing-guest reason |
+| Wasmtime Pulley | `wasmtime serve --target pulley64 --addr 127.0.0.1:<port>` if the installed wasmtime accepts that target | ok when the guest is present and Pulley is supported |
 | kwa interpreter | no WASI / sockets / `wasi:http` | `unavailable`: needs WASI (step 5) |
 | kwa register bytecode | same as the interpreter for HTTP | `unavailable`: needs WASI (step 5), or `pending` if the register build itself is not ready |
 
@@ -47,30 +47,42 @@ are not used, so the numbers stay reproducible from the same source.
 
 A request is a success only when the status matches `expected_status`
 (default 200) and, when `expected_body` is set, the body contains that text.
+The suite sets `expected_body = "hello"`.
 
 ## Guest server
 
 Source: `guests/http_hello/`. It is a `wasi:http` proxy component that
 answers every request with `200` and a small fixed `text/plain` body
-(`hello\n`).
+(`hello\n`). The compiled component is committed as `guests/http_hello.wasm`.
 
-Building it needs tools that are **not** installed by zbmk and must not be
-installed without permission:
+Building it needs:
 
-- Rust target `wasm32-wasip2` (`rustup target add wasm32-wasip2`)
-- `cargo-component` (or an equivalent `wasi:http` component toolchain)
+- `cargo-component` (the official `wasi:http` proxy adapter)
+- the `wasm32-wasip1` target, which `cargo component` uses to produce that
+  adapter-wrapped component
 
-When those are available:
+The `wasm32-wasip2` target can also be installed. A plain
+`cargo build --target wasm32-wasip2` artifact exports
+`wasi:http/incoming-handler`, but it also imports `wasi:cli/environment`,
+which `wasmtime serve` rejects. The committed `.wasm` is therefore the
+`cargo component` output, not the raw wasip2 build.
+
+When the tools are available:
+
+```sh
+just http-hello-wasm
+```
+
+which is:
 
 ```sh
 cd guests/http_hello
-cargo component build --release --target wasm32-wasip2
-cp target/wasm32-wasip2/release/http_hello.wasm ../http_hello.wasm
+cargo component build --release
+cp target/wasm32-wasip1/release/http_hello.wasm ../http_hello.wasm
 ```
 
-The suite points at `guests/http_hello.wasm`. If that file is missing, the
-Wasmtime columns are marked unavailable with a pointer to this document,
-and the run continues.
+If `guests/http_hello.wasm` is missing, the Wasmtime columns are marked
+unavailable with a pointer to this document, and the run continues.
 
 ## Why kwa is unavailable
 
@@ -78,4 +90,4 @@ kwa's interpreter (PR #5) executes import-free core Wasm modules. It has no
 WASI, no sockets and no `wasi:http` implementation yet; those are a later
 step in the improvement plan. The HTTP case therefore does not invent a
 host shim: the kwa columns stay in the table as `unavailable` (`needs WASI
-(step 5)`).
+(step 5)`). kwa AOT stays `pending (T17)`.

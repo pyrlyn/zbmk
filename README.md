@@ -193,9 +193,10 @@ suite sets `group`, so every config is visible next to the others.
 The guests in `guests/` include hand-written WAT with no imports (so they run on kwa,
 which has no WASI yet), a BLAKE3 guest compiled from `guests/blake3/` to
 `wasm32-unknown-unknown`, and a `wasi:http` hello server in `guests/http_hello/`
-(see [`docs/HTTP_LOAD.md`](docs/HTTP_LOAD.md)). The `.wasm` files for the import-free
-guests are committed; `just guests` rebuilds the WAT modules and, when the
-`wasm32-unknown-unknown` target is installed, `blake3.wasm`.
+(see [`docs/HTTP_LOAD.md`](docs/HTTP_LOAD.md)). The `.wasm` files, including
+`http_hello.wasm`, are committed. `just guests` rebuilds the WAT modules and, when
+the `wasm32-unknown-unknown` target is installed, `blake3.wasm`.
+`just http-hello-wasm` rebuilds the HTTP component when `cargo-component` is installed.
 
 Sample reports from one run on an Apple M3 Max (wasmtime 50.0.1 and kwa from
 pyrlyn/kwa#5; Wasmer, wasm3 and WasmEdge were not installed and are skipped):
@@ -219,8 +220,8 @@ macOS arm64. Crates and tools, each with its reason: [`toolchain.md`](toolchain.
   module load and (except Wasmtime AOT, which precompiles to `.cwasm` once) compilation.
   There is no in-process (embedding API) mode yet.
 - The HTTP load case (`suites/four-engines.toml`, [`docs/HTTP_LOAD.md`](docs/HTTP_LOAD.md))
-  needs a compiled `wasi:http` component and a runtime that can serve it. kwa has no WASI
-  yet, so those columns are unavailable until step 5.
+  is served by `wasmtime serve` from the committed `guests/http_hello.wasm`. kwa has no
+  WASI yet, so those columns are unavailable until step 5; kwa AOT stays pending (T17).
 - RSS sampling misses processes that finish within one interval; `peak_rss_bytes` (from the
   OS) covers them. The sampler adds a little CPU load of its own on the host.
 - Binary size is the size of one file; a runtime that loads shared libraries (WasmEdge) is

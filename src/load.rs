@@ -232,46 +232,136 @@ fn one_request(stream: &mut TcpStream, spec: &LoadSpec) -> Result<(), String> {
     Ok(())
 }
 
-fn read_response(stream: &mut TcpStream) -> Result<(u16, String), String> {
+fn read_response<R: Read>(stream: &mut R) -> Result<(u16, String), String> {
     let mut buffer = Vec::new();
-    let mut chunk = [0u8; 1024];
     let header_end = loop {
-        let n = stream.read(&mut chunk).map_err(|err| err.to_string())?;
-        if n == 0 {
-            return Err("server closed the connection before headers ended".to_owned());
-        }
-        buffer.extend_from_slice(&chunk[..n]);
-        if buffer.len() > MAX_HEADER_BYTES {
-            return Err("HTTP headers larger than the limit".to_owned());
-        }
         if let Some(pos) = find_subsequence(&buffer, HEADER_END) {
             break pos;
         }
+        if buffer.len() > MAX_HEADER_BYTES {
+            return Err("HTTP headers larger than the limit".to_owned());
+        }
+        ensure_more(stream, &mut buffer, "headers")?;
     };
     let header_text = std::str::from_utf8(&buffer[..header_end])
         .map_err(|_| "HTTP headers are not UTF-8".to_owned())?;
     let status = parse_status(header_text)?;
-    let content_length = parse_content_length(header_text)?;
     let body_start = header_end + HEADER_END.len();
-    if let Some(length) = content_length {
+    // RFC 9112: Transfer-Encoding takes precedence over Content-Length.
+    if transfer_encoding_is_chunked(header_text) {
+        let body = read_chunked_body(stream, &mut buffer, body_start)?;
+        return Ok((status, body));
+    }
+    if let Some(length) = parse_content_length(header_text)? {
         if length > MAX_BODY_BYTES {
             return Err("HTTP body larger than the limit".to_owned());
         }
-        while buffer.len() < body_start + length {
-            let n = stream.read(&mut chunk).map_err(|err| err.to_string())?;
-            if n == 0 {
-                return Err("server closed the connection before the body ended".to_owned());
-            }
-            buffer.extend_from_slice(&chunk[..n]);
-        }
+        ensure_len(stream, &mut buffer, body_start + length, "body")?;
         let body = String::from_utf8_lossy(&buffer[body_start..body_start + length]).into_owned();
         Ok((status, body))
     } else {
-        // No Content-Length: use whatever arrived with the headers (typical for a
-        // small fixed response that closes, or an empty body).
+        // No Content-Length and not chunked: use bytes already past the headers
+        // (empty body, or a close-delimited payload that arrived in the same read).
         let body = String::from_utf8_lossy(&buffer[body_start..]).into_owned();
         Ok((status, body))
     }
+}
+
+/// Reads until `buffer` is at least `min_len` bytes.
+fn ensure_len<R: Read>(
+    stream: &mut R,
+    buffer: &mut Vec<u8>,
+    min_len: usize,
+    what: &str,
+) -> Result<(), String> {
+    let mut chunk = [0u8; 1024];
+    while buffer.len() < min_len {
+        let n = stream.read(&mut chunk).map_err(|err| err.to_string())?;
+        if n == 0 {
+            return Err(format!(
+                "server closed the connection before the {what} ended"
+            ));
+        }
+        buffer.extend_from_slice(&chunk[..n]);
+        if buffer.len() > MAX_HEADER_BYTES + MAX_BODY_BYTES {
+            return Err("HTTP response larger than the limit".to_owned());
+        }
+    }
+    Ok(())
+}
+
+/// Reads at least one more byte from the stream into `buffer`.
+fn ensure_more<R: Read>(stream: &mut R, buffer: &mut Vec<u8>, what: &str) -> Result<(), String> {
+    ensure_len(stream, buffer, buffer.len() + 1, what)
+}
+
+fn read_line<R: Read>(
+    stream: &mut R,
+    buffer: &mut Vec<u8>,
+    pos: &mut usize,
+) -> Result<String, String> {
+    loop {
+        if let Some(rel) = find_subsequence(&buffer[*pos..], b"\n") {
+            let end = *pos + rel;
+            let line = &buffer[*pos..end];
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            let text = std::str::from_utf8(line)
+                .map_err(|_| "HTTP chunk size line is not UTF-8".to_owned())?
+                .to_owned();
+            *pos = end + 1;
+            return Ok(text);
+        }
+        ensure_more(stream, buffer, "body")?;
+    }
+}
+
+fn read_chunked_body<R: Read>(
+    stream: &mut R,
+    buffer: &mut Vec<u8>,
+    mut pos: usize,
+) -> Result<String, String> {
+    let mut body = Vec::new();
+    loop {
+        let line = read_line(stream, buffer, &mut pos)?;
+        let size_token = line.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(size_token, 16)
+            .map_err(|_| format!("invalid HTTP chunk size `{line}`"))?;
+        if body.len().saturating_add(size) > MAX_BODY_BYTES {
+            return Err("HTTP body larger than the limit".to_owned());
+        }
+        if size == 0 {
+            // Consume trailers, ending at an empty line (the final CRLF).
+            loop {
+                let trailer = read_line(stream, buffer, &mut pos)?;
+                if trailer.is_empty() {
+                    break;
+                }
+            }
+            break;
+        }
+        ensure_len(stream, buffer, pos + size + 2, "body")?;
+        body.extend_from_slice(&buffer[pos..pos + size]);
+        pos += size;
+        if &buffer[pos..pos + 2] != b"\r\n" {
+            return Err("HTTP chunk is missing the trailing CRLF".to_owned());
+        }
+        pos += 2;
+    }
+    Ok(String::from_utf8_lossy(&body).into_owned())
+}
+
+fn transfer_encoding_is_chunked(headers: &str) -> bool {
+    for line in headers.lines() {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            return value
+                .split(',')
+                .any(|encoding| encoding.trim().eq_ignore_ascii_case("chunked"));
+        }
+    }
+    false
 }
 
 fn parse_status(headers: &str) -> Result<u16, String> {
@@ -354,6 +444,7 @@ mod tests {
             while !flag.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
                         thread::spawn(move || serve_one(stream));
                     }
                     Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
@@ -393,5 +484,132 @@ mod tests {
     #[test]
     fn free_localhost_port_is_nonzero() {
         assert!(free_localhost_port().unwrap() != 0);
+    }
+
+    /// A `Read` that yields one prepared slice per `read`, so headers and the
+    /// chunked body can arrive in separate syscalls (as `wasmtime serve` may do).
+    struct SplitRead {
+        parts: Vec<Vec<u8>>,
+        index: usize,
+    }
+
+    impl Read for SplitRead {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.index >= self.parts.len() {
+                return Ok(0);
+            }
+            let part = &self.parts[self.index];
+            self.index += 1;
+            let n = part.len().min(buf.len());
+            buf[..n].copy_from_slice(&part[..n]);
+            Ok(n)
+        }
+    }
+
+    fn wasmtime_like_chunked(body: &[u8]) -> Vec<u8> {
+        let mut out = format!(
+            "{HTTP_VERSION} 200 OK\r\ncontent-type: text/plain\r\ntransfer-encoding: chunked\r\n\r\n"
+        )
+        .into_bytes();
+        out.extend(format!("{:x}\r\n", body.len()).into_bytes());
+        out.extend(body);
+        out.extend(b"\r\n0\r\n\r\n");
+        out
+    }
+
+    #[test]
+    fn chunked_response_decodes_the_body() {
+        let raw = wasmtime_like_chunked(b"hello\n");
+        let (status, body) = read_response(&mut std::io::Cursor::new(raw)).unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(body, "hello\n");
+    }
+
+    #[test]
+    fn chunked_response_is_read_when_body_arrives_after_headers() {
+        let raw = wasmtime_like_chunked(b"hello\n");
+        let split = raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("headers");
+        let split = split + 4;
+        let mut stream = SplitRead {
+            parts: vec![raw[..split].to_vec(), raw[split..].to_vec()],
+            index: 0,
+        };
+        let (status, body) = read_response(&mut stream).unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(body, "hello\n");
+    }
+
+    fn serve_chunked(mut stream: TcpStream) {
+        let mut incoming = [0u8; 1024];
+        loop {
+            match stream.read(&mut incoming) {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {
+                    let body = BODY.as_bytes();
+                    let headers = format!(
+                        "{HTTP_VERSION} 200 OK\r\ncontent-type: text/plain\r\ntransfer-encoding: chunked\r\n\r\n"
+                    );
+                    if stream.write_all(headers.as_bytes()).is_err() {
+                        return;
+                    }
+                    // Flush headers first so the client must keep reading, like a
+                    // real `wasmtime serve` response that arrives in more than one packet.
+                    let _ = stream.flush();
+                    let mut payload = format!("{:x}\r\n", body.len()).into_bytes();
+                    payload.extend(body);
+                    payload.extend(b"\r\n0\r\n\r\n");
+                    if stream.write_all(&payload).is_err() {
+                        return;
+                    }
+                    let _ = stream.flush();
+                }
+            }
+        }
+    }
+
+    fn spawn_chunked_server() -> (SocketAddr, JoinHandle<()>, Arc<AtomicBool>) {
+        let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        listener.set_nonblocking(true).unwrap();
+        let handle = thread::spawn(move || {
+            while !flag.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        thread::spawn(move || serve_chunked(stream));
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, handle, stop)
+    }
+
+    #[test]
+    fn load_against_a_chunked_server_has_no_body_failures() {
+        let (addr, server, stop) = spawn_chunked_server();
+        wait_until_open(addr, Duration::from_secs(2), Duration::from_millis(5)).unwrap();
+        let outcome = run_load(&LoadSpec {
+            addr,
+            path: LOAD_PATH.to_owned(),
+            concurrency: TEST_CONCURRENCY,
+            duration: TEST_DURATION,
+            expected_status: LOAD_EXPECTED_STATUS,
+            expected_body: Some("hello".to_owned()),
+        })
+        .unwrap();
+        stop.store(true, Ordering::SeqCst);
+        let _ = server.join();
+        assert!(outcome.ok > 0, "{outcome:?}");
+        assert_eq!(outcome.failed, 0, "{outcome:?}");
+        assert!(outcome.rps > 0.0);
     }
 }
