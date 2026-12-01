@@ -1,7 +1,9 @@
 //! Operating-system probes used by the sampler and by host provenance: a child's resident
-//! set size, and the host's OS, kernel, CPU and memory. Built on `libc`, `sysctl` and `/proc`,
-//! so zbmk does not depend on the `sysinfo` crate.
+//! set size, and the host's OS, kernel, CPU and memory. Built on `libc`, `sysctl` and `/proc`
+//! on Unix, and on the Win32 APIs in [`crate::win`] on Windows, so zbmk does not depend on
+//! the `sysinfo` crate.
 
+#[cfg(unix)]
 use std::ffi::CStr;
 
 /// The machine the benchmark ran on, filled by [`host_snapshot`].
@@ -18,7 +20,7 @@ pub struct HostSnapshot {
 }
 
 /// Written into a field when the OS does not expose a value.
-const UNKNOWN: &str = "unknown";
+pub(crate) const UNKNOWN: &str = "unknown";
 /// Second field of `/proc/<pid>/statm` is the resident set, in pages.
 #[cfg(target_os = "linux")]
 const STATM_RESIDENT_FIELD: usize = 1;
@@ -27,52 +29,69 @@ const STATM_RESIDENT_FIELD: usize = 1;
 const MEMINFO_KIBIBYTE: u64 = 1024;
 
 /// Current resident set size of `pid`, in bytes. `None` if the process has exited or the
-/// OS does not expose the value.
-pub fn process_rss_bytes(pid: libc::pid_t) -> Option<u64> {
+/// OS does not expose the value. `pid` is the value of `std::process::id`.
+pub fn process_rss_bytes(pid: u32) -> Option<u64> {
     #[cfg(target_os = "macos")]
     {
-        macos_rss(pid)
+        macos_rss(unix_pid(pid)?)
     }
     #[cfg(target_os = "linux")]
     {
-        linux_rss(pid)
+        linux_rss(unix_pid(pid)?)
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(windows)]
+    {
+        crate::win::process_rss_bytes(pid)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
         let _ = pid;
         None
     }
 }
 
+#[cfg(unix)]
+fn unix_pid(pid: u32) -> Option<libc::pid_t> {
+    libc::pid_t::try_from(pid).ok()
+}
+
 /// Host OS, kernel, CPU and memory. Missing fields are [`UNKNOWN`] or zero.
 pub fn host_snapshot() -> HostSnapshot {
-    let unknown = || UNKNOWN.to_owned();
-    let uname = uname_info();
-    let os = uname
-        .as_ref()
-        .and_then(|info| uts_field(&info.sysname))
-        .unwrap_or_else(unknown);
-    let kernel = uname
-        .as_ref()
-        .and_then(|info| uts_field(&info.release))
-        .unwrap_or_else(unknown);
-    let arch = uname
-        .as_ref()
-        .and_then(|info| uts_field(&info.machine))
-        .unwrap_or_else(|| std::env::consts::ARCH.to_owned());
-    let (os_version, cpu_brand, physical_cores, total_memory_bytes) = platform_host(&kernel);
-    HostSnapshot {
-        os,
-        os_version,
-        kernel,
-        arch,
-        cpu_brand,
-        physical_cores,
-        logical_cores: std::thread::available_parallelism().ok().map(usize::from),
-        total_memory_bytes,
+    #[cfg(windows)]
+    {
+        return crate::win::host_snapshot();
+    }
+    #[cfg(not(windows))]
+    {
+        let unknown = || UNKNOWN.to_owned();
+        let uname = uname_info();
+        let os = uname
+            .as_ref()
+            .and_then(|info| uts_field(&info.sysname))
+            .unwrap_or_else(unknown);
+        let kernel = uname
+            .as_ref()
+            .and_then(|info| uts_field(&info.release))
+            .unwrap_or_else(unknown);
+        let arch = uname
+            .as_ref()
+            .and_then(|info| uts_field(&info.machine))
+            .unwrap_or_else(|| std::env::consts::ARCH.to_owned());
+        let (os_version, cpu_brand, physical_cores, total_memory_bytes) = platform_host(&kernel);
+        HostSnapshot {
+            os,
+            os_version,
+            kernel,
+            arch,
+            cpu_brand,
+            physical_cores,
+            logical_cores: std::thread::available_parallelism().ok().map(usize::from),
+            total_memory_bytes,
+        }
     }
 }
 
+#[cfg(unix)]
 fn uname_info() -> Option<libc::utsname> {
     // SAFETY: a zeroed `utsname` is a valid starting value for the out-parameter of `uname(2)`.
     let mut info = unsafe { std::mem::zeroed::<libc::utsname>() };
@@ -81,6 +100,7 @@ fn uname_info() -> Option<libc::utsname> {
     if ret == 0 { Some(info) } else { None }
 }
 
+#[cfg(unix)]
 fn uts_field(field: &[libc::c_char]) -> Option<String> {
     // SAFETY: `uname(2)` fields are nul-terminated C strings inside the `utsname` struct.
     let text = unsafe { CStr::from_ptr(field.as_ptr()) }
@@ -123,7 +143,7 @@ fn platform_host(kernel: &str) -> (String, String, Option<usize>, u64) {
     )
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn platform_host(kernel: &str) -> (String, String, Option<usize>, u64) {
     (format!("{UNKNOWN} {kernel}"), UNKNOWN.to_owned(), None, 0)
 }
@@ -330,8 +350,7 @@ mod tests {
 
     #[test]
     fn current_process_has_a_positive_rss() {
-        let pid = libc::pid_t::try_from(std::process::id()).unwrap();
-        let rss = process_rss_bytes(pid).expect("current process RSS");
+        let rss = process_rss_bytes(std::process::id()).expect("current process RSS");
         assert!(rss > 0, "rss={rss}");
     }
 
@@ -344,6 +363,25 @@ mod tests {
         assert_ne!(host.kernel, UNKNOWN);
         assert!(!host.os.is_empty());
         assert_ne!(host.os, UNKNOWN);
+        #[cfg(windows)]
+        assert_eq!(host.os, "Windows");
+        #[cfg(windows)]
+        assert!(
+            host.os_version.starts_with("Windows"),
+            "os_version={}",
+            host.os_version
+        );
+        #[cfg(target_os = "linux")]
+        assert!(
+            host.os.to_lowercase().contains("linux")
+                || host.os_version.to_lowercase().contains("linux"),
+            "{host:?}"
+        );
+        #[cfg(target_os = "macos")]
+        assert!(
+            host.os_version.starts_with("macOS") || host.os == "Darwin",
+            "{host:?}"
+        );
         assert!(host.total_memory_bytes > 0);
         assert!(host.logical_cores.is_some_and(|cores| cores > 0));
         assert_ne!(host.cpu_brand, UNKNOWN);

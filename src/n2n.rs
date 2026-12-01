@@ -4,7 +4,6 @@
 
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
-use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -323,24 +322,32 @@ fn reply_matches(message: &N2nMessage, reply: &[u8]) -> bool {
     }
 }
 
-fn set_nonblocking(stream: &impl AsRawFd) -> Result<(), String> {
-    let fd = stream.as_raw_fd();
-    // SAFETY: `fd` is a live pipe end we own; fcntl F_GETFL/F_SETFL is well-defined.
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL, 0) };
-    if flags < 0 {
-        return Err(format!(
-            "fcntl F_GETFL: {}",
-            std::io::Error::last_os_error()
-        ));
+fn set_nonblocking(stdout: &std::process::ChildStdout) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        let fd = stdout.as_raw_fd();
+        // SAFETY: `fd` is a live pipe end we own; fcntl F_GETFL/F_SETFL is well-defined.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL, 0) };
+        if flags < 0 {
+            return Err(format!(
+                "fcntl F_GETFL: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let ret = unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) };
+        if ret < 0 {
+            return Err(format!(
+                "fcntl F_SETFL: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(())
     }
-    let ret = unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) };
-    if ret < 0 {
-        return Err(format!(
-            "fcntl F_SETFL: {}",
-            std::io::Error::last_os_error()
-        ));
+    #[cfg(windows)]
+    {
+        crate::win::set_pipe_nonblocking(stdout)
     }
-    Ok(())
 }
 
 fn expand(template: &[String], addr: &str, port: &str) -> Vec<String> {
@@ -364,7 +371,8 @@ fn spawn_process(
     let program = command
         .first()
         .ok_or_else(|| "n2n command is empty".to_owned())?;
-    let mut cmd = Command::new(program);
+    let resolved = crate::adapter::resolve_program(Path::new(program));
+    let mut cmd = Command::new(&resolved);
     if command.len() > 1 {
         cmd.args(&command[1..]);
     }
@@ -390,7 +398,7 @@ fn compile_echo_node_once() -> PathBuf {
     let src = manifest.join("tests/fixtures/echo_node.rs");
     let out_dir = manifest.join("target");
     let _ = std::fs::create_dir_all(&out_dir);
-    let dest = out_dir.join("zbmk-echo-node");
+    let dest = out_dir.join(format!("zbmk-echo-node{}", std::env::consts::EXE_SUFFIX));
     let output = Command::new("rustc")
         .args(["--edition", "2024", "-O", "-o"])
         .arg(&dest)

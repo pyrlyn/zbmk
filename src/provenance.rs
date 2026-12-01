@@ -171,7 +171,7 @@ mod tests {
 
     #[test]
     fn failing_version_probe_returns_none() {
-        assert!(probe_version(Path::new("false"), &[]).is_none());
+        assert!(probe_version(Path::new("/nonexistent/zbmk-false"), &[]).is_none());
     }
 
     #[test]

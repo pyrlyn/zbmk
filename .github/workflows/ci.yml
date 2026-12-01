@@ -1,7 +1,8 @@
-# zbmk CI: fmt, clippy with -D warnings, the tests and a smoke run of the CLI example suite on
-# Linux x86_64 and macOS arm64. Windows is not supported (zbmk measures processes with
-# wait4(2)). Self-contained on purpose: the shared pyrlyn/ci ci-rust.yml on `main` currently
-# fails to load ("workflow file issue"), so nothing here depends on it.
+# zbmk CI: fmt, clippy with -D warnings, the tests and a smoke run of the CLI example suite.
+# Linux x86_64 is the gate; when it is green, macOS arm64 and Windows x86_64 run in parallel.
+# Windows is supported: process trees are job objects, CPU and peak RSS come from GetProcessTimes
+# and GetProcessMemoryInfo. Self-contained on purpose: the shared pyrlyn/ci ci-rust.yml on `main`
+# currently fails to load ("workflow file issue"), so nothing here depends on it.
 name: ci
 
 on:
@@ -22,7 +23,32 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  rust:
+  x86_64-unknown-linux-gnu:
+    name: x86_64-unknown-linux-gnu
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # mise.toml is the pin for Rust, just, wasm-tools, wasmtime and (on Linux) mold.
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - name: Check the Rust version
+        run: mise exec -- rustc --version | grep -F "rustc 1.100.0"
+      - name: Format
+        run: mise exec -- cargo fmt --check
+      - name: Clippy
+        run: mise exec -- cargo clippy --all-targets --locked -- -D warnings
+      - name: Test
+        run: mise exec -- cargo test --all-targets --locked
+      - name: Smoke run (suites/cli.toml)
+        run: mise exec -- cargo run --locked -- run suites/cli.toml --out target/zbmk-smoke
+      - name: Validate the four-engines suite
+        run: mise exec -- cargo run --locked -- validate suites/four-engines.toml
+
+  # Starts only after Linux is green. The two jobs run in parallel; one failure does not
+  # cancel the other (no continue-on-error, no fail-fast).
+  after-linux:
+    needs: [x86_64-unknown-linux-gnu]
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
@@ -30,27 +56,29 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
           - runner: macos-26
             target: aarch64-apple-darwin
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # Rust comes from mise.toml (1.100.0), the single source of the pin. Only Rust is
-      # installed; wasm-tools, wasmtime and mold stay optional.
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
-        with:
-          install_args: rust
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - name: Check the Rust version
-        run: rustc --version | grep -F "rustc 1.100.0"
+        shell: bash
+        run: mise exec -- rustc --version | grep -F "rustc 1.100.0"
       - name: Format
-        run: cargo fmt --check
+        shell: bash
+        run: mise exec -- cargo fmt --check
       - name: Clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
+        shell: bash
+        run: mise exec -- cargo clippy --all-targets --locked -- -D warnings
       - name: Test
-        run: cargo test --all-targets --locked
+        shell: bash
+        run: mise exec -- cargo test --all-targets --locked
       - name: Smoke run (suites/cli.toml)
-        run: cargo run --locked -- run suites/cli.toml --out target/zbmk-smoke
+        shell: bash
+        run: mise exec -- cargo run --locked -- run suites/cli.toml --out target/zbmk-smoke
       - name: Validate the four-engines suite
-        run: cargo run --locked -- validate suites/four-engines.toml
+        shell: bash
+        run: mise exec -- cargo run --locked -- validate suites/four-engines.toml

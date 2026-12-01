@@ -1,5 +1,6 @@
 [tools]
 rust = { version = "1.100.0", components = "rustfmt,clippy" } # the single source of the Rust pin; CI reads it
+just = "1.59.0" # task runner (`Justfile`); `mise run` forwards to these recipes
 mold = { version = "3.0.0", os = ["linux"] } # linker, Linux only; mise [env] below turns it on where it is installed
 "wasm-tools" = "1.263.0" # `just guests`: rebuilds guests/*.wasm from the .wat sources; not needed to build zbmk
 wasmtime = "50.0.1" # optional: a runtime for the example suites; zbmk skips any runtime it cannot find
@@ -13,3 +14,32 @@ wasmtime = "50.0.1" # optional: a runtime for the example suites; zbmk skips any
 # from recursing.
 CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "{% if os() == 'linux' and get_env(name='MISE_MOLD_PROBE', default='') == '' %}{{ exec(command='MISE_MOLD_PROBE=1 \"' ~ mise_bin ~ '\" which mold >/dev/null 2>&1 && echo \"-C linker=clang -C link-arg=-fuse-ld=mold\" || true') }}{% endif %}"
 CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "{% if os() == 'linux' and get_env(name='MISE_MOLD_PROBE', default='') == '' %}{{ exec(command='MISE_MOLD_PROBE=1 \"' ~ mise_bin ~ '\" which mold >/dev/null 2>&1 && echo \"-C linker=clang -C link-arg=-fuse-ld=mold\" || true') }}{% endif %}"
+
+# Same recipes as Justfile, so `mise run check` works after `mise install`.
+[tasks.check]
+description = "Format, lint with warnings as errors, and test"
+run = "just check"
+
+[tasks.schema]
+description = "Regenerate the committed JSON Schemas from the Rust types"
+run = "just schema"
+
+[tasks.guests]
+description = "Rebuild guests/*.wasm from the .wat sources"
+run = "just guests"
+
+[tasks.blake3-wasm]
+description = "Compile the blake3 guest and check official test vectors on the host"
+run = "just blake3-wasm"
+
+[tasks.http-hello-wasm]
+description = "Rebuild guests/http_hello.wasm (needs cargo-component)"
+run = "just http-hello-wasm"
+
+[tasks.bench]
+description = "Run an example suite: mise run bench -- mobile"
+run = "just bench {{args}}"
+
+[tasks.dist]
+description = "Stripped, LTO-optimized binary: target/dist/zbmk"
+run = "just dist"

@@ -4,11 +4,14 @@ Start with [`README.md`](README.md): what zbmk measures, the config formats and 
 
 ## Workflow
 
+- Tools come from [`mise.toml`](mise.toml). After `mise install`, run checks with
+  `mise run check` (or `mise exec -- just check`) and an example suite with
+  `mise run bench -- cli`.
 - One task, one branch, one pull request into `main`. Never push to `main` directly, never
   force-push, never merge: the owner merges on an explicit command.
-- Before opening a pull request: `just check` (`cargo fmt --check`, `cargo clippy
-  --all-targets -- -D warnings`, `cargo test --all-targets`) under `mise exec`, and a real run
-  of an example suite (`just bench cli`). Put the commands and their output in the description.
+- Before opening a pull request: `mise run check` (`cargo fmt --check`, `cargo clippy
+  --all-targets -- -D warnings`, `cargo test --all-targets`) and a real run of an example
+  suite (`mise run bench -- cli`). Put the commands and their output in the description.
 - Conventional Commits in English. No agent co-author trailers.
 
 ## Standards
