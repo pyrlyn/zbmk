@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
+use crate::load::{LOAD_CONCURRENCY, LOAD_DURATION_MS, LOAD_EXPECTED_STATUS, LOAD_PATH};
 
 /// `$id` written into the generated suite schema.
 pub const SUITE_SCHEMA_ID: &str =
@@ -223,6 +224,119 @@ impl RuntimeKind {
     }
 }
 
+/// How a runtime is grouped in side-by-side comparison tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeGroup {
+    /// Ahead-of-time compiled native code (Wasmtime AOT, kwa AOT).
+    Compiled,
+    /// Interpreters (Wasmtime Pulley, kwa stock or register bytecode).
+    NonCompiled,
+}
+
+/// Declared availability of a runtime, used before probing the machine.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DeclaredStatus {
+    /// Probe the binary (and optional target); the default.
+    #[default]
+    Auto,
+    /// Not implemented yet; every case is recorded as pending with `reason`.
+    Pending,
+    /// Cannot be used, even if a binary is present; every case is unavailable with `reason`.
+    Unavailable,
+}
+
+/// Status used when the runtime executable is not found and `status` is `auto`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MissingStatus {
+    #[default]
+    Unavailable,
+    /// Use this for a runtime that is expected soon (for example kwa register bytecode).
+    Pending,
+}
+
+/// Ahead-of-time compile step run once per module, before the measured invocations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PrecompileConfig {
+    /// Filename suffix of the artifact, including the dot (for example `.cwasm`).
+    pub output_ext: String,
+    /// Arguments passed to the runtime binary to compile the module. Placeholders:
+    /// `{module}`, `{output}`. Example: `["compile", "-o", "{output}", "{module}"]`.
+    pub args: Vec<String>,
+}
+
+/// What one benchmark does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BenchmarkKind {
+    /// Call an exported function (or run a CLI template). The default.
+    #[default]
+    Invoke,
+    /// Start the module as an HTTP server and measure sustained load.
+    HttpLoad,
+}
+
+fn default_load_path() -> String {
+    LOAD_PATH.to_owned()
+}
+fn default_load_duration_ms() -> u64 {
+    LOAD_DURATION_MS
+}
+fn default_load_status() -> u16 {
+    LOAD_EXPECTED_STATUS
+}
+fn default_load_concurrency() -> Vec<u32> {
+    LOAD_CONCURRENCY.to_vec()
+}
+
+/// Settings of an `http_load` benchmark.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LoadSettings {
+    /// Request path.
+    #[serde(default = "default_load_path")]
+    pub path: String,
+    /// Concurrent connections. Empty means [`LOAD_CONCURRENCY`].
+    #[serde(default = "default_load_concurrency")]
+    pub concurrency: Vec<u32>,
+    /// Measurement duration of each concurrency level, in milliseconds.
+    #[serde(default = "default_load_duration_ms")]
+    #[schemars(range(min = 1))]
+    pub duration_ms: u64,
+    /// Expected HTTP status.
+    #[serde(default = "default_load_status")]
+    pub expected_status: u16,
+    /// If set, the response body must contain this text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_body: Option<String>,
+}
+
+impl Default for LoadSettings {
+    fn default() -> Self {
+        Self {
+            path: default_load_path(),
+            concurrency: default_load_concurrency(),
+            duration_ms: default_load_duration_ms(),
+            expected_status: default_load_status(),
+            expected_body: None,
+        }
+    }
+}
+
+impl LoadSettings {
+    /// Concurrency levels to measure, never empty.
+    pub fn levels(&self) -> &[u32] {
+        if self.concurrency.is_empty() {
+            &LOAD_CONCURRENCY
+        } else {
+            &self.concurrency
+        }
+    }
+}
+
 /// How expected output is compared with the actual output.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -346,11 +460,38 @@ impl Suite {
             }
             let needs_module = runtimes.iter().any(|runtime| {
                 runtime.kind != RuntimeKind::Cli
+                    && runtime.status == DeclaredStatus::Auto
                     && (bench.runtimes.is_empty() || bench.runtimes.contains(&runtime.name))
             });
-            if needs_module && (bench.module.is_none() || bench.export.is_none()) {
+            if needs_module && bench.module.is_none() {
                 errors.push(format!(
-                    "{prefix}: benchmark `{}` runs on a Wasm runtime and needs `module` and `export`",
+                    "{prefix}: benchmark `{}` runs on a Wasm runtime and needs `module`",
+                    bench.name
+                ));
+            }
+            if needs_module && bench.kind == BenchmarkKind::Invoke && bench.export.is_none() {
+                errors.push(format!(
+                    "{prefix}: benchmark `{}` runs on a Wasm runtime and needs `export`",
+                    bench.name
+                ));
+            }
+            if bench.kind == BenchmarkKind::HttpLoad && bench.module.is_none() {
+                errors.push(format!(
+                    "{prefix}: benchmark `{}` is `http_load` and needs `module`",
+                    bench.name
+                ));
+            }
+            if bench.load.is_some() && bench.kind != BenchmarkKind::HttpLoad {
+                errors.push(format!(
+                    "{prefix}/load: benchmark `{}` sets `load` but is not `kind = \"http_load\"`",
+                    bench.name
+                ));
+            }
+            if let Some(load) = &bench.load
+                && load.levels().contains(&0)
+            {
+                errors.push(format!(
+                    "{prefix}/load: benchmark `{}` has a load concurrency of 0",
                     bench.name
                 ));
             }
@@ -440,6 +581,37 @@ pub struct RuntimeConfig {
     /// File whose size is reported as the runtime's binary size, when `binary` is a shim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size_path: Option<String>,
+    /// Column group in comparison tables (`compiled` or `non_compiled`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<RuntimeGroup>,
+    /// Forced status. The default `auto` probes the machine.
+    #[serde(default, skip_serializing_if = "is_auto_status")]
+    pub status: DeclaredStatus,
+    /// Why this runtime is pending or unavailable. Copied into the report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Status used when the executable is not found and `status` is `auto`.
+    #[serde(default, skip_serializing_if = "is_default_missing")]
+    pub on_missing: MissingStatus,
+    /// Optional ahead-of-time compile step (Wasmtime `.cwasm` and similar).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precompile: Option<PrecompileConfig>,
+    /// Command used to start an HTTP server for `http_load` benchmarks. Placeholders:
+    /// `{addr}`, `{module}`. Empty means the kind's default (`wasmtime serve --addr {addr}`
+    /// plus `args` and the module). A kind without a default cannot serve.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub serve_args: Vec<String>,
+    /// If set, the runtime is unavailable unless `program run --target <value>` is accepted
+    /// (used to detect Wasmtime Pulley).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub require_target: Option<String>,
+}
+
+fn is_auto_status(status: &DeclaredStatus) -> bool {
+    *status == DeclaredStatus::Auto
+}
+fn is_default_missing(status: &MissingStatus) -> bool {
+    *status == MissingStatus::Unavailable
 }
 
 /// A tool whose version is recorded, such as the compiler that built the guest modules.
@@ -459,10 +631,13 @@ pub struct ToolProbe {
 pub struct Benchmark {
     /// Unique name.
     pub name: String,
+    /// What this benchmark does.
+    #[serde(default, skip_serializing_if = "is_invoke_kind")]
+    pub kind: BenchmarkKind,
     /// Wasm module (relative to the suite file). Required on Wasm runtimes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub module: Option<String>,
-    /// Exported function to call. Required on Wasm runtimes.
+    /// Exported function to call. Required on Wasm `invoke` benchmarks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub export: Option<String>,
     /// Arguments of the function or the CLI.
@@ -486,6 +661,13 @@ pub struct Benchmark {
     /// What a correct run prints and returns.
     #[serde(default)]
     pub expect: Expect,
+    /// Settings for `kind = "http_load"`. Defaults apply when this is omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load: Option<LoadSettings>,
+}
+
+fn is_invoke_kind(kind: &BenchmarkKind) -> bool {
+    *kind == BenchmarkKind::Invoke
 }
 
 impl Benchmark {
@@ -563,6 +745,13 @@ pub fn builtin_runtimes() -> Vec<RuntimeConfig> {
             command: Vec::new(),
             version_args: None,
             size_path: None,
+            group: None,
+            status: DeclaredStatus::Auto,
+            reason: None,
+            on_missing: MissingStatus::Unavailable,
+            precompile: None,
+            serve_args: Vec::new(),
+            require_target: None,
         })
         .collect()
 }
@@ -904,10 +1093,7 @@ mod tests {
             r#"{"name": "x", "benchmarks": [{"name": "b", "module": "m.wasm"}]}"#,
         );
         assert!(matches!(err, Error::Invalid { .. }), "{err}");
-        assert!(
-            err.to_string().contains("module") && err.to_string().contains("export"),
-            "{err}"
-        );
+        assert!(err.to_string().contains("export"), "{err}");
     }
 
     #[test]
@@ -1049,6 +1235,7 @@ mod tests {
     fn benchmark_overrides_replace_defaults() {
         let bench = Benchmark {
             name: "b".into(),
+            kind: BenchmarkKind::Invoke,
             module: None,
             export: None,
             args: Vec::new(),
@@ -1058,6 +1245,7 @@ mod tests {
             runs: Some(PositiveU32::try_from(2).unwrap()),
             timeout_ms: None,
             expect: Expect::default(),
+            load: None,
         };
         let settings = bench.settings(RunSettings::default());
         assert_eq!(settings.warmups, 0);
@@ -1084,6 +1272,13 @@ mod tests {
         let mut count = 0;
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
+            // Skip artifacts such as `.zbmk-precompile/` left next to the suite.
+            let is_suite = path
+                .extension()
+                .is_some_and(|ext| ext == "toml" || ext == "json");
+            if !is_suite {
+                continue;
+            }
             load(&path).unwrap_or_else(|err| panic!("{err}"));
             count += 1;
         }
@@ -1105,5 +1300,61 @@ mod tests {
             hex_digest(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn pending_runtime_and_http_load_parse() {
+        let suite = parse(
+            toml_path(),
+            indoc! {r#"
+                name = "four"
+                [[runtimes]]
+                name = "kwa-aot"
+                kind = "kwa"
+                group = "compiled"
+                status = "pending"
+                reason = "pending (T17): kwa AOT compilation is not built yet"
+                [[runtimes]]
+                name = "kwa-register"
+                kind = "kwa"
+                group = "non_compiled"
+                binary = "kwa-register"
+                on_missing = "pending"
+                reason = "kwa register bytecode (step 1) is not available yet"
+                [[benchmarks]]
+                name = "http-hello"
+                kind = "http_load"
+                module = "../guests/http_hello.wasm"
+                load = { expected_body = "hello" }
+            "#},
+        )
+        .unwrap();
+        assert_eq!(suite.runtimes[0].status, DeclaredStatus::Pending);
+        assert_eq!(suite.runtimes[0].group, Some(RuntimeGroup::Compiled));
+        assert_eq!(suite.runtimes[1].on_missing, MissingStatus::Pending);
+        assert_eq!(suite.benchmarks[0].kind, BenchmarkKind::HttpLoad);
+        assert_eq!(
+            suite.benchmarks[0].load.as_ref().unwrap().levels(),
+            &LOAD_CONCURRENCY
+        );
+        assert!(suite.benchmarks[0].export.is_none());
+    }
+
+    #[test]
+    fn http_load_without_module_is_invalid() {
+        let err = parse(
+            toml_path(),
+            indoc! {r#"
+                name = "x"
+                [[runtimes]]
+                name = "wasmtime"
+                kind = "wasmtime"
+                [[benchmarks]]
+                name = "h"
+                kind = "http_load"
+            "#},
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("needs `module`"), "{err}");
     }
 }

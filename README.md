@@ -100,7 +100,7 @@ kind = "wasmtime"               # wasmtime | wasmer | wasm3 | wasmedge | kwa | c
 [[runtimes]]
 name = "wasmtime-pulley"
 kind = "wasmtime"
-args = ["-W", "pulley=y"]       # extra flags after the subcommand, before the module
+args = ["--target", "pulley64"] # extra flags after the subcommand, before the module
 
 [[runtimes]]
 name = "kwa"
@@ -146,7 +146,7 @@ expect = { stdout = "75025", mode = "last_token" }
 
 An agent writes JSON, runs `zbmk validate`, then `zbmk run --quiet --format json` and reads
 the report, whose layout is described by
-[`schema/zbmk-report.schema.json`](schema/zbmk-report.schema.json) (`format_version` 1).
+[`schema/zbmk-report.schema.json`](schema/zbmk-report.schema.json) (`format_version` 2).
 
 ### Any CLI
 
@@ -170,14 +170,20 @@ expect = { stdout = "100000" }
 
 | Kind | Command |
 | --- | --- |
-| `wasmtime` | `wasmtime run [args] --invoke <export> <module> <args…>` |
+| `wasmtime` | `wasmtime run [args] --invoke <export> <module> <args…>` (AOT: `precompile` runs `wasmtime compile` first and `args` typically includes `--allow-precompiled`) |
 | `wasmer` | `wasmer run [args] --invoke <export> <module> <args…>` |
 | `wasm3` | `wasm3 [args] --func <export> <module> <args…>` |
 | `wasmedge` | `wasmedge --reactor [args] <module> <export> <args…>` |
 | `kwa` | `kwa run [args] <module> <export> <args…>` (no version flag; identified by binary hash) |
 
-A runtime whose executable is not found is skipped with a note in the terminal and in both
-reports; the run continues.
+A runtime whose executable is not found is recorded as `unavailable` (or `pending`, when
+the suite sets `on_missing = "pending"`) with a reason in the terminal and in both
+reports; the run continues. A runtime can also be declared `status = "pending"` or
+`status = "unavailable"` so it always appears in the side-by-side tables, even when it
+cannot run yet (for example kwa AOT, roadmap T17).
+
+HTML reports list runtimes as columns, grouped into compiled and non-compiled when the
+suite sets `group`, so every config is visible next to the others.
 
 ## Example suites and guests
 
@@ -187,9 +193,15 @@ reports; the run continues.
 | `suites/mobile.toml` | mobile | `fib-20`, `fib-25`, `fib-30` |
 | `suites/mobile.json` | mobile | the same, in agent mode |
 | `suites/cli.toml` | server | two `/bin/sh` programs; the CI smoke test |
+| `suites/four-engines.toml` | server | Wasmtime AOT, Wasmtime Pulley, kwa interpreter, kwa AOT (pending T17) and kwa register bytecode (pending until the step-1 build exists), on `fib-30`, `fib-40`, `blake3-1000x1kib` and an HTTP load. Every config is always a column; missing ones are `pending` or `unavailable` with a reason. |
 
-The guests in `guests/` are hand-written WAT with no imports, because kwa has no WASI yet.
-The `.wasm` files are committed; `just guests` rebuilds them with `wasm-tools parse`.
+The guests in `guests/` include hand-written WAT with no imports (so they run on kwa,
+which has no WASI yet), a BLAKE3 guest compiled from `guests/blake3/` to
+`wasm32-unknown-unknown`, and a `wasi:http` hello server in `guests/http_hello/`
+(see [`docs/HTTP_LOAD.md`](docs/HTTP_LOAD.md)). The `.wasm` files, including
+`http_hello.wasm`, are committed. `just guests` rebuilds the WAT modules and, when
+the `wasm32-unknown-unknown` target is installed, `blake3.wasm`.
+`just http-hello-wasm` rebuilds the HTTP component when `cargo-component` is installed.
 
 Sample reports from one run on an Apple M3 Max (wasmtime 50.0.1 and kwa from
 pyrlyn/kwa#5; Wasmer, wasm3 and WasmEdge were not installed and are skipped):
@@ -212,11 +224,12 @@ What fills `target/` and what shrinks it, including the effect of dropping `json
 ## Limitations (first version)
 
 - macOS and Linux only (`wait4(2)`, process groups); Windows does not compile.
-- Each run is a new process, so "latency" includes process start, module load and
-  compilation. There is no in-process (embedding API) mode yet, and no request-per-second
-  HTTP-proxy scenario.
-- No JSON-parsing or BLAKE3 guest yet: without WASI they need a compiled guest (Rust or C to
-  `wasm32-unknown-unknown`), which is planned.
+- Each invoke run is a new process, so micro-benchmark "latency" includes process start,
+  module load and (except Wasmtime AOT, which precompiles to `.cwasm` once) compilation.
+  There is no in-process (embedding API) mode yet.
+- The HTTP load case (`suites/four-engines.toml`, [`docs/HTTP_LOAD.md`](docs/HTTP_LOAD.md))
+  is served by `wasmtime serve` from the committed `guests/http_hello.wasm`. kwa has no
+  WASI yet, so those columns are unavailable until step 5; kwa AOT stays pending (T17).
 - RSS sampling misses processes that finish within one interval; `peak_rss_bytes` (from the
   OS) covers them. The sampler adds a little CPU load of its own on the host.
 - Binary size is the size of one file; a runtime that loads shared libraries (WasmEdge) is

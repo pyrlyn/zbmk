@@ -8,7 +8,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, feat/zbmk-v1]
   workflow_dispatch:
 
 concurrency:
@@ -52,3 +52,5 @@ jobs:
         run: cargo test --all-targets --locked
       - name: Smoke run (suites/cli.toml)
         run: cargo run --locked -- run suites/cli.toml --out target/zbmk-smoke
+      - name: Validate the four-engines suite
+        run: cargo run --locked -- validate suites/four-engines.toml

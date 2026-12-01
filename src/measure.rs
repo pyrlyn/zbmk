@@ -8,8 +8,8 @@ use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -213,6 +213,250 @@ fn spawn_sampler(
     })
 }
 
+/// A child that stays running until [`RunningChild::stop`]. Used for HTTP guest servers.
+pub struct RunningChild {
+    program: String,
+    pid: libc::pid_t,
+    start: Instant,
+    finished: Arc<AtomicBool>,
+    timed_out: Arc<AtomicBool>,
+    max_rss: Arc<AtomicU64>,
+    samples: Arc<Mutex<Vec<u64>>>,
+    sampler: Option<JoinHandle<()>>,
+    stdout: Option<JoinHandle<String>>,
+    stderr: Option<JoinHandle<String>>,
+}
+
+/// Resource use of a [`RunningChild`] after it has been stopped.
+#[derive(Debug, Clone, Default)]
+pub struct StoppedChild {
+    pub wall_ns: u64,
+    pub user_cpu_ns: u64,
+    pub sys_cpu_ns: u64,
+    pub peak_rss_bytes: u64,
+    pub rss_samples: Vec<u64>,
+    pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
+    pub timed_out: bool,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl RunningChild {
+    /// Starts `program` with `args` in `cwd`. RSS is sampled every `sample_interval`. The
+    /// process group is killed if it runs longer than `timeout`.
+    pub fn spawn(
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        sample_interval: Duration,
+        timeout: Duration,
+    ) -> Result<Self> {
+        let program_name = program.display().to_string();
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
+        let start = Instant::now();
+        let mut child = command.spawn().map_err(|source| Error::Spawn {
+            program: program_name.clone(),
+            source,
+        })?;
+        let child_id = child.id();
+        let pid = libc::pid_t::try_from(child_id).map_err(|_| Error::Wait {
+            program: program_name.clone(),
+            source: std::io::Error::other("process id out of range"),
+        })?;
+        let finished = Arc::new(AtomicBool::new(false));
+        let timed_out = Arc::new(AtomicBool::new(false));
+        let max_rss = Arc::new(AtomicU64::new(0));
+        let samples = Arc::new(Mutex::new(Vec::new()));
+        let sampler = spawn_live_sampler(
+            pid,
+            start,
+            Limits {
+                timeout,
+                sample_interval,
+            },
+            Arc::clone(&finished),
+            Arc::clone(&timed_out),
+            Arc::clone(&max_rss),
+            Arc::clone(&samples),
+        );
+        Ok(Self {
+            program: program_name,
+            pid,
+            start,
+            finished,
+            timed_out,
+            max_rss,
+            samples,
+            sampler: Some(sampler),
+            stdout: Some(spawn_reader(child.stdout.take())),
+            stderr: Some(spawn_reader(child.stderr.take())),
+        })
+    }
+
+    /// Highest RSS observed by the sampler so far, in bytes.
+    pub fn peak_sampled_rss(&self) -> u64 {
+        self.max_rss.load(Ordering::Relaxed)
+    }
+
+    /// Number of RSS samples collected so far, and the peak among those with index
+    /// `start..`. Used to attribute peak RSS to one load level.
+    pub fn peak_sampled_rss_since(&self, start: usize) -> (usize, u64) {
+        let list = self
+            .samples
+            .lock()
+            .ok()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
+        let peak = list
+            .get(start..)
+            .and_then(|slice| slice.iter().copied().max())
+            .unwrap_or(0);
+        (list.len(), peak)
+    }
+
+    /// SIGTERM the process group, then SIGKILL if it does not exit, and wait for it.
+    pub fn stop(mut self) -> Result<StoppedChild> {
+        self.signal_group(libc::SIGTERM);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match wait_nonblocking(self.pid) {
+                Ok(Some(result)) => return self.finish(Ok(result)),
+                Ok(None) => {}
+                Err(source) => return self.finish(Err(source)),
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.signal_group(libc::SIGKILL);
+        self.finish(wait(self.pid))
+    }
+
+    fn signal_group(&self, signal: libc::c_int) {
+        // SAFETY: the child leads its own process group and is not reaped yet.
+        unsafe {
+            libc::kill(-self.pid, signal);
+        }
+    }
+
+    fn finish(
+        &mut self,
+        waited: std::io::Result<(libc::c_int, libc::rusage)>,
+    ) -> Result<StoppedChild> {
+        let wall = self.start.elapsed();
+        self.finished.store(true, Ordering::SeqCst);
+        if let Some(sampler) = self.sampler.take() {
+            let _ = sampler.join();
+        }
+        let stdout = self
+            .stdout
+            .take()
+            .and_then(|handle| handle.join().ok())
+            .unwrap_or_default();
+        let stderr = self
+            .stderr
+            .take()
+            .and_then(|handle| handle.join().ok())
+            .unwrap_or_default();
+        let (status, usage) = waited.map_err(|source| Error::Wait {
+            program: self.program.clone(),
+            source,
+        })?;
+        let (exit_code, signal) = decode_status(status);
+        let rss_samples = self
+            .samples
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
+        let os_peak = u64::try_from(usage.ru_maxrss).unwrap_or(0) * MAXRSS_UNIT_BYTES;
+        Ok(StoppedChild {
+            wall_ns: u64::try_from(wall.as_nanos()).unwrap_or(u64::MAX),
+            user_cpu_ns: timeval_ns(usage.ru_utime),
+            sys_cpu_ns: timeval_ns(usage.ru_stime),
+            peak_rss_bytes: os_peak.max(self.max_rss.load(Ordering::Relaxed)),
+            rss_samples,
+            exit_code,
+            signal,
+            timed_out: self.timed_out.load(Ordering::SeqCst),
+            stdout,
+            stderr,
+        })
+    }
+}
+
+fn wait_nonblocking(pid: libc::pid_t) -> std::io::Result<Option<(libc::c_int, libc::rusage)>> {
+    let mut status: libc::c_int = 0;
+    // SAFETY: an all-zero `rusage` is a valid value of this plain C struct.
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    // SAFETY: `pid` is our own unreaped child; both out-pointers are valid for writes.
+    let ret = unsafe { libc::wait4(pid, &mut status, libc::WNOHANG, &mut usage) };
+    if ret == 0 {
+        return Ok(None);
+    }
+    if ret == pid {
+        return Ok(Some((status, usage)));
+    }
+    let err = std::io::Error::last_os_error();
+    if err.kind() == std::io::ErrorKind::Interrupted {
+        return Ok(None);
+    }
+    Err(err)
+}
+
+impl Drop for RunningChild {
+    fn drop(&mut self) {
+        if self.finished.load(Ordering::SeqCst) {
+            return;
+        }
+        self.signal_group(libc::SIGKILL);
+        let _ = self.finish(wait(self.pid));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_live_sampler(
+    pid: libc::pid_t,
+    start: Instant,
+    limits: Limits,
+    finished: Arc<AtomicBool>,
+    timed_out: Arc<AtomicBool>,
+    max_rss: Arc<AtomicU64>,
+    samples: Arc<Mutex<Vec<u64>>>,
+) -> JoinHandle<()> {
+    std::thread::spawn(move || {
+        while !finished.load(Ordering::SeqCst) {
+            if let Some(rss) = sys::process_rss_bytes(pid)
+                && rss > 0
+                && !finished.load(Ordering::SeqCst)
+            {
+                max_rss.fetch_max(rss, Ordering::Relaxed);
+                if let Ok(mut list) = samples.lock() {
+                    list.push(rss);
+                }
+            }
+            if start.elapsed() >= limits.timeout
+                && !finished.load(Ordering::SeqCst)
+                && !timed_out.swap(true, Ordering::SeqCst)
+            {
+                // SAFETY: the child leads its own process group and is not reaped yet.
+                unsafe {
+                    libc::kill(-pid, libc::SIGKILL);
+                }
+            }
+            std::thread::sleep(limits.sample_interval);
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -284,5 +528,23 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, Error::Spawn { .. }));
+    }
+
+    #[test]
+    fn running_child_can_be_stopped_and_reports_rss() {
+        let child = RunningChild::spawn(
+            Path::new("/bin/sh"),
+            &["-c".to_owned(), "sleep 5".to_owned()],
+            Path::new("."),
+            TEST_SAMPLE_INTERVAL,
+            TEST_TIMEOUT,
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let stopped = child.stop().unwrap();
+        assert!(!stopped.timed_out);
+        // SIGTERM or SIGKILL, or a zero exit if sleep handled the signal quickly.
+        assert!(stopped.peak_rss_bytes > 0);
+        assert!(stopped.wall_ns < Duration::from_secs(5).as_nanos() as u64);
     }
 }

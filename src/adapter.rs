@@ -14,6 +14,10 @@ pub const ARGS_PLACEHOLDER: &str = "{args}";
 pub const MODULE_PLACEHOLDER: &str = "{module}";
 /// `cli` template text replaced by the export name.
 pub const EXPORT_PLACEHOLDER: &str = "{export}";
+/// Precompile / serve template text replaced by the artifact path.
+pub const OUTPUT_PLACEHOLDER: &str = "{output}";
+/// Serve template text replaced by `host:port`.
+pub const ADDR_PLACEHOLDER: &str = "{addr}";
 
 /// What one benchmark asks a runtime to do.
 #[derive(Debug, Clone, Copy)]
@@ -156,6 +160,43 @@ impl Runtime for CliRuntime {
             }
         }
         Ok(line)
+    }
+}
+
+/// Expands `{module}`, `{output}` and `{addr}` in a command template.
+pub fn expand_template(template: &[String], module: &str, output: &str, addr: &str) -> Vec<String> {
+    template
+        .iter()
+        .map(|item| {
+            item.replace(MODULE_PLACEHOLDER, module)
+                .replace(OUTPUT_PLACEHOLDER, output)
+                .replace(ADDR_PLACEHOLDER, addr)
+                .replace(EXPORT_PLACEHOLDER, "")
+        })
+        .collect()
+}
+
+/// Arguments that start an HTTP server for this runtime, or why it cannot serve.
+pub fn serve_command_line(
+    config: &RuntimeConfig,
+    module: &Path,
+    addr: &str,
+) -> Result<Vec<String>, String> {
+    let module = module.display().to_string();
+    if !config.serve_args.is_empty() {
+        return Ok(expand_template(&config.serve_args, &module, "", addr));
+    }
+    match config.kind {
+        crate::config::RuntimeKind::Wasmtime => {
+            let mut line = vec!["serve".to_owned()];
+            line.extend(config.args.iter().cloned());
+            line.extend(["--addr".to_owned(), addr.to_owned(), module]);
+            Ok(line)
+        }
+        other => Err(format!(
+            "runtime kind `{}` has no HTTP serve command (needs WASI, step 5)",
+            other.as_str()
+        )),
     }
 }
 
@@ -308,6 +349,13 @@ mod tests {
             ],
             version_args: None,
             size_path: None,
+            group: None,
+            status: crate::config::DeclaredStatus::Auto,
+            reason: None,
+            on_missing: crate::config::MissingStatus::Unavailable,
+            precompile: None,
+            serve_args: Vec::new(),
+            require_target: None,
         };
         let adapter = build(&config, Path::new("."));
         assert_eq!(adapter.program(), "echo");
@@ -334,5 +382,82 @@ mod tests {
         assert!(find_executable("zbmk-definitely-missing-binary").is_none());
         assert!(find_executable("/nonexistent/sh").is_none());
         assert!(find_executable("").is_none());
+    }
+
+    #[test]
+    fn wasmtime_extra_args_sit_after_run_and_before_invoke() {
+        let mut config = builtin_runtimes()
+            .into_iter()
+            .find(|runtime| runtime.kind == RuntimeKind::Wasmtime)
+            .unwrap();
+        config.args = vec![
+            "--allow-precompiled".into(),
+            "--target".into(),
+            "pulley64".into(),
+        ];
+        let args = ["20".to_owned()];
+        let line = build(&config, Path::new("."))
+            .command_line(&invocation(Path::new("fib.cwasm"), &args))
+            .unwrap();
+        assert_eq!(
+            line,
+            [
+                "run",
+                "--allow-precompiled",
+                "--target",
+                "pulley64",
+                "--invoke",
+                "fib",
+                "fib.cwasm",
+                "20"
+            ]
+        );
+    }
+
+    #[test]
+    fn wasmtime_serve_line_uses_addr_and_extra_args() {
+        let mut config = builtin_runtimes()
+            .into_iter()
+            .find(|runtime| runtime.kind == RuntimeKind::Wasmtime)
+            .unwrap();
+        config.args = vec!["--allow-precompiled".into()];
+        let line = serve_command_line(&config, Path::new("hello.cwasm"), "127.0.0.1:8080").unwrap();
+        assert_eq!(
+            line,
+            [
+                "serve",
+                "--allow-precompiled",
+                "--addr",
+                "127.0.0.1:8080",
+                "hello.cwasm"
+            ]
+        );
+    }
+
+    #[test]
+    fn kwa_has_no_default_serve_command() {
+        let config = builtin_runtimes()
+            .into_iter()
+            .find(|runtime| runtime.kind == RuntimeKind::Kwa)
+            .unwrap();
+        let err =
+            serve_command_line(&config, Path::new("hello.wasm"), "127.0.0.1:8080").unwrap_err();
+        assert!(err.contains("WASI"), "{err}");
+    }
+
+    #[test]
+    fn expand_template_fills_module_output_and_addr() {
+        let line = expand_template(
+            &[
+                "compile".into(),
+                "-o".into(),
+                "{output}".into(),
+                "{module}".into(),
+            ],
+            "fib.wasm",
+            "fib.cwasm",
+            "",
+        );
+        assert_eq!(line, ["compile", "-o", "fib.cwasm", "fib.wasm"]);
     }
 }

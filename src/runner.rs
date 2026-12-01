@@ -7,19 +7,36 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::adapter::{self, Invocation, Runtime};
-use crate::config::{Benchmark, LoadedSuite, PositiveU32, RunSettings};
+use crate::config::{
+    Benchmark, BenchmarkKind, DeclaredStatus, LoadedSuite, MissingStatus, PositiveU32,
+    PrecompileConfig, RunSettings, RuntimeConfig, RuntimeKind,
+};
 use crate::error::{Error, Result};
-use crate::measure::{self, Limits, Measurement};
+use crate::load::{
+    self, HTTP_BIND_HOST, HTTP_READY_POLL_MS, HTTP_READY_TIMEOUT_MS, HTTP_SERVER_TIMEOUT_MS,
+    LOAD_WARMUP_MS, LoadSpec,
+};
+use crate::measure::{self, Limits, Measurement, RunningChild};
 use crate::provenance;
 use crate::report::{
-    Availability, CaseResult, CaseStatus, Metrics, Report, RssSampled, RunRecord, RuntimeInfo,
-    SuiteInfo, ToolInfo, Totals,
+    Availability, CaseResult, CaseStatus, LoadLevel, LoadResult, Metrics, Report, RssSampled,
+    RunRecord, RuntimeInfo, SuiteInfo, ToolInfo, Totals,
 };
 use crate::stats::summarize;
 use crate::verify;
 
 const PERCENT: f64 = 100.0;
 const NANOS_PER_SEC: f64 = 1e9;
+/// Timeout of one ahead-of-time compile, in milliseconds.
+const PRECOMPILE_TIMEOUT_MS: u64 = 60_000;
+/// Directory, next to the suite, that holds compiled artifacts (`.cwasm` and similar).
+const PRECOMPILE_DIR: &str = ".zbmk-precompile";
+/// Timeout of a Wasmtime target probe, in milliseconds.
+const TARGET_PROBE_TIMEOUT_MS: u64 = 10_000;
+/// Hex characters of the module digest used in a precompiled file name.
+const PRECOMPILE_HASH_CHARS: usize = 16;
+const HTTP_REASON_NEEDS_WASI: &str = "needs WASI (step 5)";
+const HTTP_REASON_GUEST_MISSING: &str = "HTTP guest is not built: rustup target wasm32-wasip2 and cargo-component are not installed (see docs/HTTP_LOAD.md)";
 
 /// Command-line overrides of a suite.
 #[derive(Debug, Clone, Default)]
@@ -39,11 +56,10 @@ pub struct Options {
 /// Progress reported while a suite runs.
 #[derive(Debug)]
 pub enum Event<'a> {
-    RuntimeSkipped {
-        name: &'a str,
-        note: &'a str,
-    },
     RuntimeReady {
+        info: &'a RuntimeInfo,
+    },
+    RuntimeNotRun {
         info: &'a RuntimeInfo,
     },
     CaseStarted {
@@ -59,6 +75,7 @@ struct ResolvedRuntime {
     adapter: Box<dyn Runtime>,
     info: RuntimeInfo,
     path: Option<PathBuf>,
+    config: RuntimeConfig,
 }
 
 /// Runs the suite and returns the report. Errors only on bad options; failing runs are
@@ -90,13 +107,12 @@ pub fn run_suite(
         }
         let adapter = adapter::build(&config, &loaded.base_dir);
         let size_path = config.size_path.as_deref().map(|path| loaded.resolve(path));
-        let resolved = resolve_runtime(adapter, size_path.as_deref());
+        let resolved = resolve_runtime(&config, adapter, size_path.as_deref(), &loaded.base_dir);
         match resolved.info.status {
-            Availability::Skipped => on_event(Event::RuntimeSkipped {
-                name: &resolved.info.name,
-                note: resolved.info.note.as_deref().unwrap_or_default(),
+            Availability::Ok => on_event(Event::RuntimeReady {
+                info: &resolved.info,
             }),
-            Availability::Available => on_event(Event::RuntimeReady {
+            Availability::Pending | Availability::Unavailable => on_event(Event::RuntimeNotRun {
                 info: &resolved.info,
             }),
         }
@@ -144,7 +160,8 @@ pub fn run_suite(
         match case.status {
             CaseStatus::Ok => totals.ok += 1,
             CaseStatus::Failed => totals.failed += 1,
-            CaseStatus::Skipped => totals.skipped += 1,
+            CaseStatus::Pending => totals.pending += 1,
+            CaseStatus::Unavailable => totals.unavailable += 1,
         }
         totals
     });
@@ -214,31 +231,96 @@ fn check_names(
     Ok(())
 }
 
-fn resolve_runtime(adapter: Box<dyn Runtime>, size_path: Option<&Path>) -> ResolvedRuntime {
-    let path = adapter::find_executable(adapter.program());
+fn resolve_runtime(
+    config: &RuntimeConfig,
+    adapter: Box<dyn Runtime>,
+    size_path: Option<&Path>,
+    cwd: &Path,
+) -> ResolvedRuntime {
     let mut info = RuntimeInfo {
         name: adapter.name().to_owned(),
         kind: adapter.kind(),
         program: adapter.program().to_owned(),
-        path: path.as_ref().map(|path| path.display().to_string()),
-        status: Availability::Skipped,
-        note: None,
+        path: None,
+        status: Availability::Unavailable,
+        group: config.group,
+        note: config.reason.clone(),
         version: None,
         binary_sha256: None,
         binary_size_bytes: None,
     };
+
+    match config.status {
+        DeclaredStatus::Pending => {
+            info.status = Availability::Pending;
+            if info.note.is_none() {
+                info.note = Some(format!(
+                    "pending: runtime `{}` is not implemented yet",
+                    info.name
+                ));
+            }
+            return ResolvedRuntime {
+                adapter,
+                info,
+                path: None,
+                config: config.clone(),
+            };
+        }
+        DeclaredStatus::Unavailable => {
+            info.status = Availability::Unavailable;
+            if info.note.is_none() {
+                info.note = Some(format!(
+                    "unavailable: runtime `{}` cannot be used",
+                    info.name
+                ));
+            }
+            return ResolvedRuntime {
+                adapter,
+                info,
+                path: None,
+                config: config.clone(),
+            };
+        }
+        DeclaredStatus::Auto => {}
+    }
+
+    let path = adapter::find_executable(adapter.program());
+    info.path = path.as_ref().map(|found| found.display().to_string());
     let Some(found) = path.clone() else {
-        info.note = Some(format!(
-            "`{}` not found (not on PATH or not executable); skipped",
+        info.status = match config.on_missing {
+            MissingStatus::Pending => Availability::Pending,
+            MissingStatus::Unavailable => Availability::Unavailable,
+        };
+        let missing = format!(
+            "`{}` not found (not on PATH or not executable)",
             adapter.program()
-        ));
+        );
+        info.note = Some(match &config.reason {
+            Some(reason) => format!("{reason} ({missing})"),
+            None => missing,
+        });
         return ResolvedRuntime {
             adapter,
             info,
             path,
+            config: config.clone(),
         };
     };
-    info.status = Availability::Available;
+
+    if let Some(target) = &config.require_target
+        && let Err(reason) = probe_target(&found, target, cwd)
+    {
+        info.status = Availability::Unavailable;
+        info.note = Some(reason);
+        return ResolvedRuntime {
+            adapter,
+            info,
+            path,
+            config: config.clone(),
+        };
+    }
+
+    info.status = Availability::Ok;
     let version_args = adapter.version_args();
     if !version_args.is_empty() {
         info.version = provenance::probe_version(&found, &version_args);
@@ -248,17 +330,41 @@ fn resolve_runtime(adapter: Box<dyn Runtime>, size_path: Option<&Path>) -> Resol
     info.binary_sha256 = provenance::sha256_file(&real).ok();
     info.binary_size_bytes = std::fs::metadata(&sized).ok().map(|meta| meta.len());
     if size_path.is_none() && provenance::is_script(&real) {
-        info.note = Some(
-            "the executable is a script (a version-manager shim?); its size is not the \
-             runtime's: set `size_path` or `binary` to the real file"
-                .to_owned(),
-        );
+        let shim = "the executable is a script (a version-manager shim?); its size is not the \
+             runtime's: set `size_path` or `binary` to the real file";
+        info.note = Some(match info.note {
+            Some(reason) => format!("{reason}; {shim}"),
+            None => shim.to_owned(),
+        });
     }
     ResolvedRuntime {
         adapter,
         info,
         path,
+        config: config.clone(),
     }
+}
+
+fn probe_target(program: &Path, target: &str, cwd: &Path) -> std::result::Result<(), String> {
+    let limits = Limits {
+        timeout: Duration::from_millis(TARGET_PROBE_TIMEOUT_MS),
+        sample_interval: Duration::from_millis(50),
+    };
+    let args = vec!["run".to_owned(), "--target".to_owned(), target.to_owned()];
+    let run = measure::run(program, &args, cwd, limits).map_err(|err| err.to_string())?;
+    let text = format!("{}\n{}", run.stdout, run.stderr).to_ascii_lowercase();
+    if text.contains("unknown target")
+        || text.contains("invalid target")
+        || text.contains("unrecognized target")
+        || text.contains("unknown option")
+        || text.contains("unsupported target")
+    {
+        return Err(format!(
+            "installed runtime does not support --target {target}: {}",
+            run.stderr.trim()
+        ));
+    }
+    Ok(())
 }
 
 fn run_case(
@@ -272,7 +378,7 @@ fn run_case(
     let mut case = CaseResult {
         benchmark: bench.name.clone(),
         runtime: runtime.info.name.clone(),
-        status: CaseStatus::Skipped,
+        status: CaseStatus::Unavailable,
         note: None,
         command: Vec::new(),
         module: module.map(|path| path.display().to_string()),
@@ -281,32 +387,58 @@ fn run_case(
         cold_start: None,
         metrics: None,
         runs: Vec::new(),
+        load: None,
     };
+    match runtime.info.status {
+        Availability::Pending => {
+            case.status = CaseStatus::Pending;
+            case.note = runtime.info.note.clone();
+            return case;
+        }
+        Availability::Unavailable => {
+            case.status = CaseStatus::Unavailable;
+            case.note = runtime.info.note.clone();
+            return case;
+        }
+        Availability::Ok => {}
+    }
+    if bench.kind == BenchmarkKind::HttpLoad {
+        return run_http_case(bench, runtime, module, case, cwd);
+    }
     let Some(program) = runtime.path.as_ref() else {
         case.note = runtime.info.note.clone();
         return case;
     };
+    case.status = CaseStatus::Failed;
+    if let Some(module_path) = module
+        && !module_path.is_file()
+    {
+        case.note = Some(format!("module {} not found", module_path.display()));
+        return case;
+    }
+    let compiled = match maybe_precompile(runtime, module, cwd, settings) {
+        Ok(path) => path,
+        Err(reason) => {
+            case.note = Some(reason);
+            return case;
+        }
+    };
+    let invoke_module = compiled.as_deref().or(module);
     let args = match runtime.adapter.command_line(&Invocation {
-        module,
+        module: invoke_module,
         export: bench.export.as_deref(),
         args: &bench.args,
     }) {
         Ok(args) => args,
         Err(reason) => {
             case.note = Some(reason);
+            case.status = CaseStatus::Unavailable;
             return case;
         }
     };
     case.command = std::iter::once(program.display().to_string())
         .chain(args.iter().cloned())
         .collect();
-    case.status = CaseStatus::Failed;
-    if let Some(module) = module
-        && !module.is_file()
-    {
-        case.note = Some(format!("module {} not found", module.display()));
-        return case;
-    }
 
     let limits = Limits {
         timeout: Duration::from_millis(settings.timeout_ms.get()),
@@ -364,6 +496,226 @@ fn record(run: &Measurement) -> RunRecord {
         exit_code: run.exit_code,
         signal: run.signal,
     }
+}
+
+fn maybe_precompile(
+    runtime: &ResolvedRuntime,
+    module: Option<&Path>,
+    cwd: &Path,
+    settings: RunSettings,
+) -> std::result::Result<Option<PathBuf>, String> {
+    let Some(precompile) = &runtime.config.precompile else {
+        return Ok(None);
+    };
+    let Some(module) = module else {
+        return Err("precompile is set but the benchmark has no module".to_owned());
+    };
+    let Some(program) = runtime.path.as_ref() else {
+        return Err("cannot precompile: runtime binary not found".to_owned());
+    };
+    precompile_module(program, precompile, module, cwd, settings)
+}
+
+fn precompile_module(
+    program: &Path,
+    precompile: &PrecompileConfig,
+    module: &Path,
+    cwd: &Path,
+    settings: RunSettings,
+) -> std::result::Result<Option<PathBuf>, String> {
+    let digest = provenance::sha256_file(module).map_err(|err| err.to_string())?;
+    let short = &digest[..PRECOMPILE_HASH_CHARS.min(digest.len())];
+    let stem = module
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| format!("module path {} has no file name", module.display()))?;
+    let cache_dir = cwd.join(PRECOMPILE_DIR);
+    std::fs::create_dir_all(&cache_dir)
+        .map_err(|err| format!("cannot create {}: {err}", cache_dir.display()))?;
+    let output = cache_dir.join(format!("{stem}-{short}{}", precompile.output_ext));
+    if output.is_file() {
+        return Ok(Some(output));
+    }
+    let args = adapter::expand_template(
+        &precompile.args,
+        &module.display().to_string(),
+        &output.display().to_string(),
+        "",
+    );
+    let limits = Limits {
+        timeout: Duration::from_millis(PRECOMPILE_TIMEOUT_MS.max(settings.timeout_ms.get())),
+        sample_interval: Duration::from_millis(settings.sample_interval_ms.get()),
+    };
+    let run = measure::run(program, &args, cwd, limits).map_err(|err| err.to_string())?;
+    if run.timed_out {
+        return Err(format!(
+            "precompile timed out: {} {}",
+            program.display(),
+            args.join(" ")
+        ));
+    }
+    if run.exit_code != Some(0) {
+        return Err(format!(
+            "precompile failed (exit {:?}): {}",
+            run.exit_code,
+            run.stderr.trim()
+        ));
+    }
+    if !output.is_file() {
+        return Err(format!("precompile did not write {}", output.display()));
+    }
+    Ok(Some(output))
+}
+
+fn run_http_case(
+    bench: &Benchmark,
+    runtime: &ResolvedRuntime,
+    module: Option<&Path>,
+    mut case: CaseResult,
+    cwd: &Path,
+) -> CaseResult {
+    case.status = CaseStatus::Unavailable;
+    if runtime.info.kind == RuntimeKind::Kwa {
+        case.note = Some(HTTP_REASON_NEEDS_WASI.to_owned());
+        return case;
+    }
+    let Some(module_path) = module else {
+        case.note = Some("http_load needs a module".to_owned());
+        return case;
+    };
+    if !module_path.is_file() {
+        case.note = Some(HTTP_REASON_GUEST_MISSING.to_owned());
+        return case;
+    }
+    let Some(program) = runtime.path.as_ref() else {
+        case.note = runtime.info.note.clone();
+        return case;
+    };
+    let settings = case.settings;
+    let compiled = match maybe_precompile(runtime, Some(module_path), cwd, settings) {
+        Ok(path) => path,
+        Err(reason) => {
+            case.status = CaseStatus::Failed;
+            case.note = Some(reason);
+            return case;
+        }
+    };
+    let served = compiled.as_deref().unwrap_or(module_path);
+    let port = match load::free_localhost_port() {
+        Ok(port) => port,
+        Err(reason) => {
+            case.status = CaseStatus::Failed;
+            case.note = Some(reason);
+            return case;
+        }
+    };
+    let addr = format!("{HTTP_BIND_HOST}:{port}");
+    let args = match adapter::serve_command_line(&runtime.config, served, &addr) {
+        Ok(args) => args,
+        Err(reason) => {
+            case.note = Some(reason);
+            return case;
+        }
+    };
+    case.command = std::iter::once(program.display().to_string())
+        .chain(args.iter().cloned())
+        .collect();
+    let child = match RunningChild::spawn(
+        program,
+        &args,
+        cwd,
+        Duration::from_millis(settings.sample_interval_ms.get()),
+        Duration::from_millis(HTTP_SERVER_TIMEOUT_MS),
+    ) {
+        Ok(child) => child,
+        Err(err) => {
+            case.status = CaseStatus::Failed;
+            case.note = Some(err.to_string());
+            return case;
+        }
+    };
+    let socket = load::server_addr(port);
+    if let Err(reason) = load::wait_until_open(
+        socket,
+        Duration::from_millis(HTTP_READY_TIMEOUT_MS),
+        Duration::from_millis(HTTP_READY_POLL_MS),
+    ) {
+        let stopped = child.stop();
+        case.status = CaseStatus::Failed;
+        let stderr = stopped.ok().map(|s| s.stderr).unwrap_or_default();
+        case.note = Some(format!("{reason}: {stderr}"));
+        return case;
+    }
+
+    let load_settings = bench.load.clone().unwrap_or_default();
+    let path = if load_settings.path.is_empty() {
+        load::LOAD_PATH.to_owned()
+    } else {
+        load_settings.path.clone()
+    };
+    let url = format!("http://{addr}{path}");
+    let mut levels = Vec::new();
+    let warmup = Duration::from_millis(LOAD_WARMUP_MS);
+    for &concurrency in load_settings.levels() {
+        let spec = LoadSpec {
+            addr: socket,
+            path: path.clone(),
+            concurrency,
+            duration: Duration::from_millis(load_settings.duration_ms),
+            expected_status: load_settings.expected_status,
+            expected_body: load_settings.expected_body.clone(),
+        };
+        if let Err(reason) = load::warmup(&spec, warmup) {
+            let _ = child.stop();
+            case.status = CaseStatus::Failed;
+            case.note = Some(format!(
+                "load warm-up (concurrency {concurrency}): {reason}"
+            ));
+            return case;
+        }
+        let start_index = child.peak_sampled_rss_since(0).0;
+        match load::run_load(&spec) {
+            Ok(outcome) => {
+                let (_, window_peak) = child.peak_sampled_rss_since(start_index);
+                levels.push(LoadLevel {
+                    concurrency,
+                    duration_ms: u64::try_from(outcome.duration.as_millis()).unwrap_or(u64::MAX),
+                    requests: outcome.requests,
+                    ok: outcome.ok,
+                    failed: outcome.failed,
+                    rps: outcome.rps,
+                    latency_ns: outcome.latency_ns,
+                    peak_rss_bytes: if window_peak > 0 {
+                        window_peak
+                    } else {
+                        child.peak_sampled_rss()
+                    },
+                });
+            }
+            Err(reason) => {
+                let _ = child.stop();
+                case.status = CaseStatus::Failed;
+                case.note = Some(format!("load (concurrency {concurrency}): {reason}"));
+                return case;
+            }
+        }
+    }
+    let stopped = match child.stop() {
+        Ok(stopped) => stopped,
+        Err(err) => {
+            case.status = CaseStatus::Failed;
+            case.note = Some(err.to_string());
+            return case;
+        }
+    };
+    if stopped.timed_out {
+        case.status = CaseStatus::Failed;
+        case.note = Some(format!("HTTP guest timed out: {}", stopped.stderr.trim()));
+        return case;
+    }
+    case.load = Some(LoadResult { url, levels });
+    case.status = CaseStatus::Ok;
+    case
 }
 
 /// Statistics over measured runs; `None` without runs.
@@ -478,14 +830,14 @@ mod tests {
             .iter()
             .find(|r| r.name == "missing")
             .unwrap();
-        assert_eq!(missing.status, Availability::Skipped);
+        assert_eq!(missing.status, Availability::Unavailable);
         assert!(missing.note.as_deref().unwrap().contains("not found"));
         let case = report
             .cases
             .iter()
             .find(|c| c.runtime == "missing")
             .unwrap();
-        assert_eq!(case.status, CaseStatus::Skipped);
+        assert_eq!(case.status, CaseStatus::Unavailable);
     }
 
     #[test]
@@ -569,5 +921,80 @@ mod tests {
     #[test]
     fn metrics_of_no_runs_is_none() {
         assert!(metrics(&[], None).is_none());
+    }
+
+    #[test]
+    fn pending_runtime_appears_on_every_benchmark() {
+        let suite = indoc! {r#"
+            name = "p"
+            [[runtimes]]
+            name = "echo"
+            kind = "cli"
+            command = ["/bin/echo", "{args}"]
+            [[runtimes]]
+            name = "kwa-aot"
+            kind = "kwa"
+            group = "compiled"
+            status = "pending"
+            reason = "pending (T17): kwa AOT compilation is not built yet"
+            [[benchmarks]]
+            name = "hello"
+            args = ["hi"]
+            expect = { stdout = "hi" }
+            [[benchmarks]]
+            name = "hello2"
+            args = ["hi"]
+            expect = { stdout = "hi" }
+        "#};
+        let report = run(suite, &Options::default());
+        assert_eq!(report.runtimes.len(), 2);
+        assert_eq!(report.runtimes[1].status, Availability::Pending);
+        let pending: Vec<&CaseResult> = report
+            .cases
+            .iter()
+            .filter(|case| case.runtime == "kwa-aot")
+            .collect();
+        assert_eq!(pending.len(), 2);
+        assert!(
+            pending
+                .iter()
+                .all(|case| case.status == CaseStatus::Pending)
+        );
+        assert!(
+            pending
+                .iter()
+                .all(|case| case.note.as_deref().unwrap().contains("T17"))
+        );
+        assert_eq!(report.totals.pending, 2);
+        assert_eq!(report.totals.ok, 2);
+    }
+
+    #[test]
+    fn missing_binary_with_on_missing_pending_is_pending() {
+        let suite = indoc! {r#"
+            name = "p"
+            [[runtimes]]
+            name = "kwa-register"
+            kind = "kwa"
+            binary = "zbmk-definitely-missing-kwa-register"
+            on_missing = "pending"
+            reason = "kwa register bytecode (step 1) is not available yet"
+            [[benchmarks]]
+            name = "b"
+            module = "zbmk-no-such-module.wasm"
+            export = "f"
+        "#};
+        let report = run(suite, &Options::default());
+        assert_eq!(report.runtimes[0].status, Availability::Pending);
+        assert_eq!(report.cases[0].status, CaseStatus::Pending);
+        assert!(
+            report.cases[0]
+                .note
+                .as_deref()
+                .unwrap()
+                .contains("register bytecode")
+        );
+        assert_eq!(report.totals.pending, 1);
+        assert_eq!(report.totals.failed, 0);
     }
 }

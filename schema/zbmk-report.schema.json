@@ -1,12 +1,24 @@
 {
   "$defs": {
     "Availability": {
-      "description": "Whether a runtime could be used.",
-      "enum": [
-        "available",
-        "skipped"
-      ],
-      "type": "string"
+      "description": "Whether a runtime could be used. Always written for every configured runtime; a\nconfig is never silently omitted from the report.",
+      "oneOf": [
+        {
+          "const": "ok",
+          "description": "Present and usable on this machine.",
+          "type": "string"
+        },
+        {
+          "const": "pending",
+          "description": "Expected, but not implemented yet (for example kwa AOT / T17).",
+          "type": "string"
+        },
+        {
+          "const": "unavailable",
+          "description": "Not usable here (missing binary, missing target, missing WASI, ...).",
+          "type": "string"
+        }
+      ]
     },
     "BuildInfo": {
       "description": "How zbmk itself was built.",
@@ -59,6 +71,17 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "load": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LoadResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Sustained-load results; present for a successful `http_load` case."
         },
         "metrics": {
           "anyOf": [
@@ -130,8 +153,13 @@
           "type": "string"
         },
         {
-          "const": "skipped",
-          "description": "Not run: the runtime is missing or cannot run this benchmark.",
+          "const": "pending",
+          "description": "Not run: the runtime or this case is not implemented yet.",
+          "type": "string"
+        },
+        {
+          "const": "unavailable",
+          "description": "Not run: the runtime or this case cannot be used on this machine.",
           "type": "string"
         }
       ]
@@ -183,6 +211,89 @@
         "arch",
         "cpu_brand",
         "total_memory_bytes"
+      ],
+      "type": "object"
+    },
+    "LoadLevel": {
+      "description": "One concurrency level of an HTTP load.",
+      "properties": {
+        "concurrency": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "duration_ms": {
+          "description": "Actual measurement window, in milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "latency_ns": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Summary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Request latency; `null` when no request succeeded."
+        },
+        "ok": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "peak_rss_bytes": {
+          "description": "Peak RSS of the server process during this level, in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "requests": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rps": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "concurrency",
+        "duration_ms",
+        "requests",
+        "ok",
+        "failed",
+        "rps",
+        "peak_rss_bytes"
+      ],
+      "type": "object"
+    },
+    "LoadResult": {
+      "description": "Sustained HTTP load against one runtime.",
+      "properties": {
+        "levels": {
+          "description": "One entry per concurrency level, in suite order.",
+          "items": {
+            "$ref": "#/$defs/LoadLevel"
+          },
+          "type": "array"
+        },
+        "url": {
+          "description": "URL that was requested, for example `http://127.0.0.1:8080/`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "levels"
       ],
       "type": "object"
     },
@@ -392,6 +503,21 @@
       },
       "type": "object"
     },
+    "RuntimeGroup": {
+      "description": "How a runtime is grouped in side-by-side comparison tables.",
+      "oneOf": [
+        {
+          "const": "compiled",
+          "description": "Ahead-of-time compiled native code (Wasmtime AOT, kwa AOT).",
+          "type": "string"
+        },
+        {
+          "const": "non_compiled",
+          "description": "Interpreters (Wasmtime Pulley, kwa stock or register bytecode).",
+          "type": "string"
+        }
+      ]
+    },
     "RuntimeInfo": {
       "description": "A runtime and what identifies it.",
       "properties": {
@@ -410,6 +536,17 @@
             "null"
           ]
         },
+        "group": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeGroup"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Column group in comparison tables, when the suite set one."
+        },
         "kind": {
           "$ref": "#/$defs/RuntimeKind"
         },
@@ -417,7 +554,7 @@
           "type": "string"
         },
         "note": {
-          "description": "Why it was skipped, or a caveat (for example a shim whose size is not the runtime's).",
+          "description": "Why it is pending or unavailable, or a caveat (for example a shim whose size is not the runtime's).",
           "type": [
             "string",
             "null"
@@ -607,7 +744,12 @@
           "minimum": 0,
           "type": "integer"
         },
-        "skipped": {
+        "pending": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unavailable": {
           "format": "uint",
           "minimum": 0,
           "type": "integer"
@@ -616,7 +758,8 @@
       "required": [
         "ok",
         "failed",
-        "skipped"
+        "pending",
+        "unavailable"
       ],
       "type": "object"
     }
