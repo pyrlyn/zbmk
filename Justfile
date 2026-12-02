@@ -43,3 +43,49 @@ bench suite *args:
 # Stripped, LTO-optimized binary for distribution: target/dist/zbmk.
 dist:
     cargo build --locked --profile dist
+
+# Host release archive with ketch's {os}-{arch} name: dist/zbmk-vVERSION-OS-ARCH.tar.gz
+# (or .zip on Windows). Same layout as .github/workflows/release.yml.
+package:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just dist
+    version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
+    [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+        echo "cannot parse version from Cargo.toml: '$version'" >&2
+        exit 1
+    }
+    case "$(uname -s)" in
+        Darwin) os=macos ;;
+        Linux) os=linux ;;
+        MINGW*|MSYS*|CYGWIN*) os=windows ;;
+        *) echo "unsupported OS $(uname -s)" >&2; exit 1 ;;
+    esac
+    case "$(uname -m)" in
+        arm64|aarch64) arch=aarch64 ;;
+        x86_64|amd64) arch=x86_64 ;;
+        *) echo "unsupported arch $(uname -m)" >&2; exit 1 ;;
+    esac
+    plat="${os}-${arch}"
+    tag="v${version}"
+    name="zbmk-${tag}-${plat}"
+    rm -rf "dist/stage/${name}"
+    mkdir -p "dist/stage/${name}" dist
+    bin=target/dist/zbmk
+    if [ -f target/dist/zbmk.exe ]; then bin=target/dist/zbmk.exe; fi
+    cp "$bin" "dist/stage/${name}/"
+    cp README.md CHANGELOG.md "dist/stage/${name}/"
+    if [ "$os" = windows ]; then
+        (cd dist/stage && tar -a -cf "../${name}.zip" "$name")
+        artifact="${name}.zip"
+    else
+        tar -C dist/stage -czf "dist/${name}.tar.gz" "$name"
+        artifact="${name}.tar.gz"
+    fi
+    (
+        cd dist
+        if command -v sha256sum >/dev/null; then sha256sum "$artifact" | tee "${artifact}.sha256"
+        else shasum -a 256 "$artifact" | tee "${artifact}.sha256"
+        fi
+    )
+    echo "wrote dist/${artifact}"

@@ -43,3 +43,8 @@ run = "just bench {{args}}"
 [tasks.dist]
 description = "Stripped, LTO-optimized binary: target/dist/zbmk"
 run = "just dist"
+
+[tasks.package]
+description = "Host release archive: dist/zbmk-vVERSION-OS-ARCH.tar.gz"
+run = "just package"
+

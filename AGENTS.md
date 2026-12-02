@@ -14,6 +14,18 @@ Start with [`README.md`](README.md): what zbmk measures, the config formats and 
   suite (`mise run bench -- cli`). Put the commands and their output in the description.
 - Conventional Commits in English. No agent co-author trailers.
 
+
+## Releases
+
+- The version is `version` in [`Cargo.toml`](Cargo.toml). How to cut a release,
+  the archive names and the Homebrew / mise / ketch install commands are in
+  [`docs/release.md`](docs/release.md).
+- `mise run package` (or `just package`) builds the host archive only. The
+  `release` workflow builds all three CI targets. Do not push a tag from a
+  laptop: publishing the draft GitHub Release creates it.
+- Do not invent Homebrew `url` or `sha256` values. The tap formula can be
+  opened only after the GitHub Release assets exist.
+
 ## Standards
 
 - Rust only; no Python, no shell scripts beyond one-line `Justfile` recipes.
