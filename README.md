@@ -6,6 +6,55 @@ Wasmer, wasm3, WasmEdge and [kwa](https://github.com/pyrlyn/kwa) are examples), 
 every run printed the right answer, measures time, CPU and memory, records exactly what
 produced the numbers, and writes an HTML report for people and a JSON report for agents.
 
+## Install
+
+Pre-built archives are published on [GitHub Releases](https://github.com/pyrlyn/zbmk/releases)
+for macOS Apple Silicon, Linux x86_64 and Windows x86_64. Asset names follow ketch's
+canonical `{os}-{arch}` form, for example `zbmk-v0.1.0-macos-aarch64.tar.gz`. How a
+release is cut: [`docs/release.md`](docs/release.md). The Homebrew, mise and ketch
+commands below work after that GitHub Release is published and the
+[pyrlyn/homebrew-tap](https://github.com/pyrlyn/homebrew-tap) formula and
+[pyrlyn/ketch-registry](https://github.com/pyrlyn/ketch-registry) entry are merged.
+
+### Homebrew
+
+```sh
+brew tap pyrlyn/tap
+brew install zbmk
+zbmk --version
+```
+
+### mise
+
+mise's `github` backend picks the asset from the release. No registry shorthand is
+required:
+
+```sh
+mise use -g github:pyrlyn/zbmk
+zbmk --version
+```
+
+Pin a version with `mise use -g github:pyrlyn/zbmk@0.1.0` (the tag without the
+leading `v`).
+
+### ketch
+
+```sh
+ketch install zbmk
+zbmk --version
+```
+
+`ketch install pyrlyn/zbmk` also works: ketch infers the asset from the repository
+and the standard `{os}-{arch}` archive names.
+
+### Verify
+
+```sh
+zbmk --version    # zbmk 0.1.0
+zbmk --help
+zbmk validate suites/cli.toml   # from a clone; or any suite file
+```
+
 ## Quick start
 
 ```sh
@@ -251,6 +300,7 @@ mise run check        # or `mise exec -- just check`: cargo fmt --check, clippy 
 mise run schema       # regenerate schema/*.json after changing the suite or report types
 mise run bench -- mobile  # dev build + example suite (zbmk's own optimization does not affect results)
 mise run dist         # stripped LTO binary for distribution (target/dist/zbmk)
+mise run package      # host release archive under dist/ (same names as a GitHub Release)
 ```
 
 A test fails when a committed schema is stale. CI (`.github/workflows/ci.yml`) installs tools

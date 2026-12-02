@@ -1,3 +1,5 @@
 /target
 /zbmk-out
 .zbmk-precompile/
+# Host and CI release archives (`just package`).
+/dist
