@@ -292,6 +292,30 @@ Sample reports from one run on an Apple M3 Max (wasmtime 50.0.1 and kwa from
 pyrlyn/kwa#5; Wasmer, wasm3 and WasmEdge were not installed and are skipped):
 [`docs/sample/`](docs/sample/) (`server.html`/`.json`, `mobile.html`/`.json`).
 
+Those committed JSON samples are `format_version` 1. The report schema is now
+`format_version` 5 (`schema/zbmk-report.schema.json`). They are still valid input
+for a consumer that accepts version 1, but they should be regenerated with a
+current `zbmk run` so the samples match the schema (status spellings, `kind`,
+TTFB, HTTP load and n2n blocks).
+
+## Charts
+
+zbmk writes HTML for people and JSON for agents. It does not write CSV or draw
+charts itself. [pyrlyn/benchcharts](https://github.com/pyrlyn/benchcharts)
+(`pyrlyn-charts`) reads the JSON report and draws deterministic SVG (and PNG)
+charts in the Pyrlyn style:
+
+```sh
+python3 -m pip install "pyrlyn-charts @ git+https://github.com/pyrlyn/benchcharts@main"
+zbmk run suites/mobile.toml --format json --quiet
+pyrlyn-charts zbmk zbmk-out/mobile-<unix-ms>.json charts/ --ours kwa
+```
+
+`--ours` is the runtime drawn in the brand accent; every other successful runtime
+is a gray baseline. The command writes one chart per benchmark kind that has an
+`ok` case (`invoke`, `http_load`, `n2n`). Details, including how version 1 and
+version 5 reports are handled: [pyrlyn/benchcharts#zbmk-reports](https://github.com/pyrlyn/benchcharts#zbmk-reports).
+
 ## Development
 
 ```sh
