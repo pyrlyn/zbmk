@@ -580,17 +580,30 @@ fn precompile_module(
     if output.is_file() {
         return Ok(Some(output));
     }
+    // Publish only complete artifacts. Parallel callers must not share a staging file.
+    static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let staging = cache_dir.join(format!(
+        ".{stem}-{short}-{}-{}-{}{}",
+        std::process::id(),
+        provenance::unix_ms_now(),
+        NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        precompile.output_ext,
+    ));
     let args = adapter::expand_template(
         &precompile.args,
         &module.display().to_string(),
-        &output.display().to_string(),
+        &staging.display().to_string(),
         "",
     );
     let limits = Limits {
         timeout: Duration::from_millis(PRECOMPILE_TIMEOUT_MS.max(settings.timeout_ms.get())),
         sample_interval: Duration::from_millis(settings.sample_interval_ms.get()),
     };
-    let run = measure::run(program, &args, cwd, limits).map_err(|err| err.to_string())?;
+    let result = measure::run(program, &args, cwd, limits);
+    if !matches!(&result, Ok(run) if !run.timed_out && run.exit_code == Some(0)) {
+        let _ = std::fs::remove_file(&staging);
+    }
+    let run = result.map_err(|err| err.to_string())?;
     if run.timed_out {
         return Err(format!(
             "precompile timed out: {} {}",
@@ -605,8 +618,14 @@ fn precompile_module(
             run.stderr.trim()
         ));
     }
-    if !output.is_file() {
-        return Err(format!("precompile did not write {}", output.display()));
+    if !staging.is_file() {
+        return Err(format!("precompile did not write {}", staging.display()));
+    }
+    if let Err(err) = std::fs::rename(&staging, &output) {
+        let _ = std::fs::remove_file(&staging);
+        if !output.is_file() {
+            return Err(format!("cannot publish {}: {err}", output.display()));
+        }
     }
     Ok(Some(output))
 }
@@ -913,6 +932,38 @@ mod tests {
         let second = compile("second");
         assert_eq!(std::fs::read_to_string(second).unwrap(), "second");
         assert_eq!(std::fs::read_to_string(first).unwrap(), "first");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_precompile_never_becomes_a_cache_hit() {
+        let cwd = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("failed-precompile-{}", std::process::id()));
+        std::fs::create_dir_all(&cwd).unwrap();
+        let module = cwd.join("guest.wasm");
+        std::fs::write(&module, b"guest").unwrap();
+        let config = PrecompileConfig {
+            output_ext: ".compiled".into(),
+            args: vec![
+                "-c".into(),
+                r#"echo partial > "$1"; exit 1"#.into(),
+                "compiler".into(),
+                "{output}".into(),
+            ],
+        };
+        let compile = || {
+            precompile_module(
+                Path::new("/bin/sh"),
+                Some("compiler-hash"),
+                &config,
+                &module,
+                &cwd,
+                RunSettings::default(),
+            )
+        };
+        assert!(compile().unwrap_err().contains("precompile failed"));
+        assert!(compile().unwrap_err().contains("precompile failed"));
     }
 
     #[test]

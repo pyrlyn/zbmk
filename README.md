@@ -260,6 +260,7 @@ match = "line"
 
 Precompiled modules are cached next to the suite in `.zbmk-precompile/`. Changing the
 module contents, compiler path, compiler binary or precompile settings selects a new artifact.
+Only successful compilations populate the cache.
 
 A runtime whose executable is not found is recorded as `unavailable` (or `pending`, when
 the suite sets `on_missing = "pending"`) with a reason in the terminal and in both
