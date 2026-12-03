@@ -579,13 +579,18 @@ impl Suite {
                     bench.name
                 ));
             }
-            if let Some(load) = &bench.load
-                && load.levels().contains(&0)
-            {
-                errors.push(format!(
-                    "{prefix}/load: benchmark `{}` has a load concurrency of 0",
-                    bench.name
-                ));
+            if let Some(load) = &bench.load {
+                check_positive_u64(
+                    &mut errors,
+                    format!("{prefix}/load/duration_ms"),
+                    PositiveU64(load.duration_ms),
+                );
+                if load.levels().contains(&0) {
+                    errors.push(format!(
+                        "{prefix}/load: benchmark `{}` has a load concurrency of 0",
+                        bench.name
+                    ));
+                }
             }
             if bench.kind == BenchmarkKind::N2n {
                 match &bench.n2n {
@@ -594,6 +599,21 @@ impl Suite {
                         bench.name
                     )),
                     Some(n2n) => {
+                        check_positive_u64(
+                            &mut errors,
+                            format!("{prefix}/n2n/exchange_timeout_ms"),
+                            PositiveU64(n2n.exchange_timeout_ms),
+                        );
+                        check_positive_u64(
+                            &mut errors,
+                            format!("{prefix}/n2n/ready_timeout_ms"),
+                            PositiveU64(n2n.ready_timeout_ms),
+                        );
+                        if n2n.transport == N2nTransport::Stdio && n2n.peer_command.is_some() {
+                            errors.push(format!(
+                                "{prefix}/n2n/peer_command: only TCP supports a peer command"
+                            ));
+                        }
                         if n2n.command.is_empty() {
                             errors.push(format!(
                                 "{prefix}/n2n/command: benchmark `{}` is `n2n` and needs a non-empty `n2n.command`",
@@ -1484,6 +1504,70 @@ mod tests {
             &LOAD_CONCURRENCY
         );
         assert!(suite.benchmarks[0].export.is_none());
+    }
+
+    #[test]
+    fn zero_load_and_exchange_durations_are_reported_together() {
+        let errors = invalid_errors(parse_err(
+            json_path(),
+            r#"{
+            "name": "durations",
+            "benchmarks": [
+                {"name": "http", "kind": "http_load", "module": "guest.wasm",
+                 "load": {"duration_ms": 0}},
+                {"name": "tcp", "kind": "n2n", "n2n": {
+                    "transport": "tcp", "command": ["node"],
+                    "messages": [{"send": "a", "expect": "a"}],
+                    "exchange_timeout_ms": 0, "ready_timeout_ms": 0
+                }}
+            ]
+        }"#,
+        ));
+        for pointer in [
+            "/benchmarks/0/load/duration_ms:",
+            "/benchmarks/1/n2n/exchange_timeout_ms:",
+            "/benchmarks/1/n2n/ready_timeout_ms:",
+        ] {
+            assert!(errors.iter().any(|e| e.starts_with(pointer)), "{errors:?}");
+        }
+    }
+
+    #[test]
+    fn stdio_peer_is_rejected_during_validation() {
+        let errors = invalid_errors(parse_err(
+            toml_path(),
+            indoc! {r#"
+            name = "stdio"
+            [[benchmarks]]
+            name = "echo"
+            kind = "n2n"
+            [benchmarks.n2n]
+            transport = "stdio"
+            command = ["node"]
+            peer_command = ["peer"]
+            messages = [{send = "ping", expect = "pong"}]
+        "#},
+        ));
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.starts_with("/benchmarks/0/n2n/peer_command:"))
+        );
+    }
+
+    #[test]
+    fn readme_suite_example_parses_with_top_level_environment() {
+        let readme = include_str!("../README.md");
+        let example = readme
+            .split_once("```toml\n")
+            .unwrap()
+            .1
+            .split_once("```")
+            .unwrap()
+            .0;
+        let suite = parse(toml_path(), example).unwrap();
+        assert_eq!(suite.record_env, ["RUSTFLAGS"]);
+        assert_eq!(suite.tools[0].name, "wasm-tools");
     }
 
     #[test]

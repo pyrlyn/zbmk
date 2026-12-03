@@ -171,6 +171,7 @@ pub fn run(program: &Path, args: &[String], cwd: &Path, limits: Limits) -> Resul
     let waited = wait_session(&mut session);
     let wall = start.elapsed();
     finished.store(true, Ordering::SeqCst);
+    sampler.thread().unpark();
     let rss_samples = sampler.join().unwrap_or_default();
     let stdout = stdout.join().unwrap_or_default();
     let stderr = stderr.join().unwrap_or_default();
@@ -408,6 +409,19 @@ fn spawn_reader<R: Read + Send + 'static>(
     })
 }
 
+/// Wake for the deadline even when RSS samples are far apart. The waiter also
+/// unparks the sampler as soon as the process exits.
+fn park_sampler(start: Instant, limits: Limits, timed_out: &AtomicBool) {
+    let delay = if timed_out.load(Ordering::SeqCst) {
+        limits.sample_interval
+    } else {
+        limits
+            .sample_interval
+            .min(limits.timeout.saturating_sub(start.elapsed()))
+    };
+    std::thread::park_timeout(delay);
+}
+
 /// Samples the child's RSS until `finished` is set, and kills it once the timeout passes.
 fn spawn_sampler(
     pid: u32,
@@ -432,7 +446,7 @@ fn spawn_sampler(
             {
                 kill.terminate();
             }
-            std::thread::sleep(limits.sample_interval);
+            park_sampler(start, limits, &timed_out);
         }
         samples
     })
@@ -563,6 +577,7 @@ impl RunningChild {
         let wall = self.start.elapsed();
         self.finished.store(true, Ordering::SeqCst);
         if let Some(sampler) = self.sampler.take() {
+            sampler.thread().unpark();
             let _ = sampler.join();
         }
         let stdout = self
@@ -644,7 +659,7 @@ fn spawn_live_sampler(
             {
                 kill.terminate();
             }
-            std::thread::sleep(limits.sample_interval);
+            park_sampler(start, limits, &timed_out);
         }
     })
 }
@@ -747,6 +762,25 @@ mod tests {
         assert!(m.user_cpu_ns > 0, "{m:?}");
         assert!(!m.rss_samples.is_empty());
         assert!(m.cores_used() > 0.0);
+    }
+
+    #[test]
+    fn timeout_precedes_the_next_rss_sample() {
+        const SLOW_INTERVAL: Duration = Duration::from_secs(3);
+        let limits = Limits {
+            timeout: SHORT_TIMEOUT,
+            sample_interval: SLOW_INTERVAL,
+        };
+        let start = Instant::now();
+        let run = run(
+            Path::new("/bin/sh"),
+            &["-c".into(), "sleep 2".into()],
+            Path::new("."),
+            limits,
+        )
+        .unwrap();
+        assert!(run.timed_out, "{run:?}");
+        assert!(start.elapsed() < SLOW_INTERVAL);
     }
 
     #[test]

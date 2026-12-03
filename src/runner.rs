@@ -33,7 +33,7 @@ const PRECOMPILE_TIMEOUT_MS: u64 = 60_000;
 const PRECOMPILE_DIR: &str = ".zbmk-precompile";
 /// Timeout of a Wasmtime target probe, in milliseconds.
 const TARGET_PROBE_TIMEOUT_MS: u64 = 10_000;
-/// Hex characters of the module digest used in a precompiled file name.
+/// Hex characters of the compilation cache key used in an artifact name.
 const PRECOMPILE_HASH_CHARS: usize = 16;
 const HTTP_REASON_NEEDS_WASI: &str = "needs WASI (step 5)";
 const HTTP_REASON_GUEST_MISSING: &str = "HTTP guest is not built: rustup target wasm32-wasip2 and cargo-component are not installed (see docs/HTTP_LOAD.md)";
@@ -172,7 +172,12 @@ pub fn run_suite(
             name: tool.name.clone(),
             command: tool.command.clone(),
             version: tool.command.split_first().and_then(|(program, args)| {
-                adapter::find_executable(program)
+                let resolved = if adapter::is_relative_path_spec(program) {
+                    loaded.resolve(program).display().to_string()
+                } else {
+                    program.clone()
+                };
+                adapter::find_executable(&resolved)
                     .and_then(|path| provenance::probe_version(&path, args))
             }),
         })
@@ -545,17 +550,29 @@ fn maybe_precompile(
     let Some(program) = runtime.path.as_ref() else {
         return Err("cannot precompile: runtime binary not found".to_owned());
     };
-    precompile_module(program, precompile, module, cwd, settings)
+    precompile_module(
+        program,
+        runtime.info.binary_sha256.as_deref(),
+        precompile,
+        module,
+        cwd,
+        settings,
+    )
 }
 
 fn precompile_module(
     program: &Path,
+    binary_sha256: Option<&str>,
     precompile: &PrecompileConfig,
     module: &Path,
     cwd: &Path,
     settings: RunSettings,
 ) -> std::result::Result<Option<PathBuf>, String> {
-    let digest = provenance::sha256_file(module).map_err(|err| err.to_string())?;
+    let module_sha256 = provenance::sha256_file(module).map_err(|err| err.to_string())?;
+    let binary_sha256 = binary_sha256.ok_or("cannot identify the precompiler binary")?;
+    let key = serde_json::to_vec(&(module_sha256, program, binary_sha256, precompile))
+        .map_err(|err| err.to_string())?;
+    let digest = crate::config::hex_digest(&key);
     let short = &digest[..PRECOMPILE_HASH_CHARS.min(digest.len())];
     let stem = module
         .file_stem()
@@ -568,17 +585,30 @@ fn precompile_module(
     if output.is_file() {
         return Ok(Some(output));
     }
+    // Publish only complete artifacts. Parallel callers must not share a staging file.
+    static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let staging = cache_dir.join(format!(
+        ".{stem}-{short}-{}-{}-{}{}",
+        std::process::id(),
+        provenance::unix_ms_now(),
+        NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        precompile.output_ext,
+    ));
     let args = adapter::expand_template(
         &precompile.args,
         &module.display().to_string(),
-        &output.display().to_string(),
+        &staging.display().to_string(),
         "",
     );
     let limits = Limits {
         timeout: Duration::from_millis(PRECOMPILE_TIMEOUT_MS.max(settings.timeout_ms.get())),
         sample_interval: Duration::from_millis(settings.sample_interval_ms.get()),
     };
-    let run = measure::run(program, &args, cwd, limits).map_err(|err| err.to_string())?;
+    let result = measure::run(program, &args, cwd, limits);
+    if !matches!(&result, Ok(run) if !run.timed_out && run.exit_code == Some(0)) {
+        let _ = std::fs::remove_file(&staging);
+    }
+    let run = result.map_err(|err| err.to_string())?;
     if run.timed_out {
         return Err(format!(
             "precompile timed out: {} {}",
@@ -593,8 +623,14 @@ fn precompile_module(
             run.stderr.trim()
         ));
     }
-    if !output.is_file() {
-        return Err(format!("precompile did not write {}", output.display()));
+    if !staging.is_file() {
+        return Err(format!("precompile did not write {}", staging.display()));
+    }
+    if let Err(err) = std::fs::rename(&staging, &output) {
+        let _ = std::fs::remove_file(&staging);
+        if !output.is_file() {
+            return Err(format!("cannot publish {}: {err}", output.display()));
+        }
     }
     Ok(Some(output))
 }
@@ -864,6 +900,99 @@ mod tests {
         runtimes = ["echo"]
         expect = { stdout = "hello" }
     "#};
+
+    #[cfg(unix)]
+    #[test]
+    fn precompile_cache_distinguishes_compiler_arguments() {
+        let cwd = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("precompile-{}", std::process::id()));
+        std::fs::create_dir_all(&cwd).unwrap();
+        let module = cwd.join("guest.wasm");
+        std::fs::write(&module, b"guest").unwrap();
+        let compile = |flag: &str| {
+            let config = PrecompileConfig {
+                output_ext: ".compiled".into(),
+                args: vec![
+                    "-c".into(),
+                    r#"printf '%s' "$1" > "$2""#.into(),
+                    "compiler".into(),
+                    flag.into(),
+                    "{output}".into(),
+                ],
+            };
+            precompile_module(
+                Path::new("/bin/sh"),
+                Some("compiler-hash"),
+                &config,
+                &module,
+                &cwd,
+                RunSettings::default(),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let first = compile("first");
+        assert_eq!(compile("first"), first);
+        let second = compile("second");
+        assert_eq!(std::fs::read_to_string(second).unwrap(), "second");
+        assert_eq!(std::fs::read_to_string(first).unwrap(), "first");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_precompile_never_becomes_a_cache_hit() {
+        let cwd = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("failed-precompile-{}", std::process::id()));
+        std::fs::create_dir_all(&cwd).unwrap();
+        let module = cwd.join("guest.wasm");
+        std::fs::write(&module, b"guest").unwrap();
+        let config = PrecompileConfig {
+            output_ext: ".compiled".into(),
+            args: vec![
+                "-c".into(),
+                r#"echo partial > "$1"; exit 1"#.into(),
+                "compiler".into(),
+                "{output}".into(),
+            ],
+        };
+        let compile = || {
+            precompile_module(
+                Path::new("/bin/sh"),
+                Some("compiler-hash"),
+                &config,
+                &module,
+                &cwd,
+                RunSettings::default(),
+            )
+        };
+        assert!(compile().unwrap_err().contains("precompile failed"));
+        assert!(compile().unwrap_err().contains("precompile failed"));
+    }
+
+    #[test]
+    fn relative_tool_program_is_resolved_from_the_suite_directory() {
+        let executable = std::env::current_exe().unwrap();
+        let mut loaded = loaded(ECHO_SUITE);
+        loaded.base_dir = executable.parent().unwrap().to_owned();
+        let program = format!("./{}", executable.file_name().unwrap().to_string_lossy());
+        loaded.suite.tools.push(crate::config::ToolProbe {
+            name: "test-harness".into(),
+            command: vec![program, "--help".into()],
+        });
+        let options = Options {
+            runtimes: vec!["missing".into()],
+            ..Options::default()
+        };
+        let report = run_suite(&loaded, &options, &mut |_| {}).unwrap();
+        assert!(
+            report.tools[0]
+                .version
+                .as_deref()
+                .is_some_and(|line| line.contains("Usage"))
+        );
+    }
 
     #[test]
     fn echo_adapter_runs_verifies_and_summarizes() {

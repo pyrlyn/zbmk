@@ -72,9 +72,13 @@ or another port if you want those examples. Time, CPU and peak RSS on Windows co
 `GetProcessTimes` and `GetProcessMemoryInfo`; a job object is used so a timeout kills the
 process tree.
 
-Reports go to `zbmk-out/<suite>-<unix-ms>.{json,html}`. The exit code is 0 when no case
-failed, 1 when a case failed verification or timed out (skipped runtimes do not fail), and 1
-with an error message for a bad suite or option.
+Reports go to `zbmk-out/<suite>-<unix-ms>.{json,html}`.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | No case failed. Skipped runtimes do not count as failures. |
+| `1` | Invalid suite, invalid run settings, failed case, timeout or other execution error. |
+| `2` | Command-line syntax or argument error, such as an unsupported `--format`. |
 
 ## Commands
 
@@ -95,7 +99,7 @@ runs, then `runs` measured runs. Each run is a fresh process.
 | Wall clock | `Instant` (monotonic, ns resolution) from just before `spawn` to the moment `wait4(2)` returns. The waiting thread blocks in `wait4`, so the time is not rounded to a polling interval. |
 | CPU | User and system time from `wait4`'s `rusage`. `cpu_percent` = (user + sys) / wall × 100; `cores_used` is the same as a fraction (above 1 for multi-threaded runtimes). |
 | Peak RSS (OS) | `ru_maxrss` from `wait4` (bytes on macOS, KiB × 1024 on Linux). Reliable even for runs too short to sample. |
-| Sampled RSS | A sampler thread reads the child's RSS (`sysinfo`) every `sample_interval_ms`; the report has min / max / mean over all samples of the measured runs. |
+| Sampled RSS | Every `sample_interval_ms`, a thread reads `proc_pidinfo` on macOS, `/proc/<pid>/statm` on Linux or `GetProcessMemoryInfo` on Windows. The report gives the minimum, maximum and mean across measured runs. |
 | Cold start | Wall time of the first run: process start to exit, nothing warm. |
 | TTFB | Time to first response, lower is better. For invoke cases: spawn to the first stdout byte (cold TTFB is that interval on the cold-start run, distinct from cold-start wall time). For HTTP: connect or request write to the first response byte; `cold_ttfb_ns` is the first request before warm-up. See [`docs/TTFB.md`](docs/TTFB.md). |
 | n2n exchange time | For `kind = "n2n"` only: round-trip time from send to a complete matching reply (p50, p95, p99, max; lower is better), plus correctness (`ok` / mismatch / timeout / failed). See [`docs/N2N.md`](docs/N2N.md). |
@@ -107,8 +111,9 @@ runs, then `runs` measured runs. Each run is a fresh process.
 the exit code (default 0), and `stdout` / `stderr` when given, compared as `exact`,
 `trimmed` (default), `contains` or `last_token`. `last_token` compares the last
 whitespace-separated word, because runtimes decorate a function result differently
-(`wasm3` prints `Result: 832040`, wasmtime prints `832040`). A mismatch, a non-zero exit,
-a signal or a timeout fails the case; its numbers are not reported as a result.
+(`wasm3` prints `Result: 832040`, wasmtime prints `832040`). An unexpected exit code,
+output mismatch, signal or timeout fails the case. A non-zero exit code succeeds when
+it matches `expect.exit_code`, as in the `stderr-check` example.
 
 **Provenance.** Each report records: the suite file path and SHA-256; SHA-256 of every guest
 module; each runtime's resolved path, version (`--version`, configurable), binary SHA-256 and
@@ -119,7 +124,8 @@ target, profile and `RUSTFLAGS`.
 
 ## Profiles
 
-`profile` tunes what the HTML report puts first; the JSON report always has every metric.
+`profile` sets the order of the HTML rows for invoke cases. Both profiles include the
+same metrics. The JSON report always has every metric.
 
 - `server`: mean, p50, p95, p99, stddev, throughput, CPU %, cores, peak RSS, cold start.
 - `mobile`: cold start, peak RSS (p50 and max), sampled RSS, mean, p95, CPU %, and the
@@ -132,24 +138,27 @@ Those types also generate [`schema/zbmk-suite.schema.json`](schema/zbmk-suite.sc
 for editors and agents (`zbmk schema`). Both TOML and JSON are deserialized into the same
 types (`#[serde(deny_unknown_fields)]`, closed enums, newtypes for ranges) and then
 `Suite::validate` collects every remaining problem with a JSON pointer: `runs`,
-`timeout_ms`, `sample_interval_ms` or `ops_per_run` below 1, an empty `benchmarks` list or
+`timeout_ms`, `sample_interval_ms`, `ops_per_run`, `load.duration_ms`,
+`n2n.exchange_timeout_ms` or `n2n.ready_timeout_ms` below 1, an empty `benchmarks` list or
 empty `tools[].command`, duplicate names, references to unknown runtimes, a `cli` runtime
 without `command`, `command` on a non-`cli` runtime, and a Wasm benchmark without
 `module`/`export`. Unknown keys and unknown enum values are rejected by serde (the first
 error, with the field name; JSON errors include line and column). Relative paths are
-resolved against the suite file's directory.
+resolved against the suite file's directory, including paths to tool executables.
+Bare tool names are looked up on `PATH`.
 
 ### Human mode: TOML with comments
 
 ```toml
 name = "fib"
 profile = "mobile"              # server | mobile
+record_env = ["RUSTFLAGS"]      # environment recorded in the report
 
 [defaults]
 warmups = 1                     # unmeasured runs after the cold-start run
 runs = 10                       # measured runs
 timeout_ms = 30000              # a slower run is killed and the case fails
-sample_interval_ms = 1          # RSS sampling interval
+sample_interval_ms = 1          # RSS sampling interval, independent of the timeout
 
 # Optional. Without [[runtimes]] the five built-in Wasm runtimes are looked up on PATH.
 [[runtimes]]
@@ -170,8 +179,6 @@ binary = "../kwa/cli/build/bin/macosArm64/releaseExecutable/kwa.kexe"
 name = "wasm-tools"
 command = ["wasm-tools", "--version"]
 
-record_env = ["RUSTFLAGS"]      # environment recorded in the report
-
 [[benchmarks]]
 name = "fib-25"
 module = "../guests/fib.wasm"
@@ -182,7 +189,7 @@ runs = 20                       # optional per-benchmark overrides: warmups, run
 expect = { stdout = "75025", mode = "last_token" }
 ```
 
-(`record_env` and `tools` are top-level keys; in TOML put them before the first table.)
+Put `record_env` before the first table. Each `[[tools]]` starts a new tool entry.
 
 ### Agent mode: strict JSON
 
@@ -257,6 +264,10 @@ match = "line"
 | `wasm3` | `wasm3 [args] --func <export> <module> <args…>` |
 | `wasmedge` | `wasmedge --reactor [args] <module> <export> <args…>` |
 | `kwa` | `kwa run [args] <module> <export> <args…>` (no version flag; identified by binary hash) |
+
+Precompiled modules are cached next to the suite in `.zbmk-precompile/`. Changing the
+module contents, compiler path, compiler binary or precompile settings selects a new artifact.
+Only successful compilations populate the cache.
 
 A runtime whose executable is not found is recorded as `unavailable` (or `pending`, when
 the suite sets `on_missing = "pending"`) with a reason in the terminal and in both

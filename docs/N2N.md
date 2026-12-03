@@ -50,11 +50,13 @@ kinds.
   port accepts connections, then opens `concurrency` client connections. Use
   `{addr}` as `127.0.0.1:PORT` (for `--listen {addr}`) or `{port}` alone.
 - **stdio.** zbmk starts one node process per concurrent session and talks on
-  that process's stdin/stdout. `peer_command` is rejected: zbmk is the peer.
+  that process's stdin/stdout. Suite validation rejects `peer_command` because zbmk is the peer.
 
+Node and peer stderr is discarded so diagnostic output cannot block an exchange.
 Replies are read until a newline (or EOF after some bytes). `match = "exact"`
 compares the whole reply, including the newline if you put it in `expect`.
-`match = "line"` (default is `exact`) ignores a trailing CR/LF.
+`match = "line"` (default is `exact`) ignores a trailing CR/LF. Invalid UTF-8
+counts as a mismatch, even when the expected line is empty.
 
 ## Suite shape
 
@@ -99,5 +101,5 @@ mismatch, timeout, a peer crash, and a known-delay RTT.
 
 The comparison table for an `n2n` case shows transport, correctness, the
 ok/mismatch/timeout/failed counts, and exchange p50 / p95 / p99 / max (labelled
-lower-is-better). The terminal summary has a separate n2n table with the same
-numbers.
+lower-is-better). The terminal summary labels the exchange times `ex p50`,
+`ex p95`, `ex p99` and `ex max`.

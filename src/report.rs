@@ -289,6 +289,17 @@ mod tests {
     const COMMITTED_SCHEMA: &str = include_str!("../schema/zbmk-report.schema.json");
 
     #[test]
+    fn report_guides_identify_the_current_format() {
+        let version = format!("Report `format_version` is {REPORT_FORMAT_VERSION}");
+        for guide in [
+            include_str!("../docs/TTFB.md"),
+            include_str!("../docs/N2N.md"),
+        ] {
+            assert!(guide.contains(&version), "missing {version}");
+        }
+    }
+
+    #[test]
     fn committed_report_schema_is_current() {
         let fresh = schema_text(&report_schema().unwrap()).unwrap();
         assert!(
