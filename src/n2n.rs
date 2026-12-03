@@ -50,8 +50,8 @@ fn run_tcp(settings: &N2nSettings, cwd: &Path) -> Result<N2nResult, String> {
     let addr_text = addr.to_string();
     let port_text = port.to_string();
     let node_cmd = expand(&settings.command, &addr_text, &port_text);
-    let mut node = spawn_process(&node_cmd, cwd, Stdio::null(), Stdio::null())?;
-    let mut peer = match &settings.peer_command {
+    let _node = spawn_process(&node_cmd, cwd, Stdio::null(), Stdio::null())?;
+    let _peer = match &settings.peer_command {
         Some(command) if !command.is_empty() => {
             let peer_cmd = expand(command, &addr_text, &port_text);
             Some(spawn_process(&peer_cmd, cwd, Stdio::null(), Stdio::null())?)
@@ -61,18 +61,8 @@ fn run_tcp(settings: &N2nSettings, cwd: &Path) -> Result<N2nResult, String> {
 
     let ready = Duration::from_millis(settings.ready_timeout_ms);
     let poll = Duration::from_millis(HTTP_READY_POLL_MS);
-    let result = (|| {
-        wait_until_open(addr, ready, poll)?;
-        dispatch_clients(settings, ClientTarget::Tcp(addr))
-    })();
-
-    let _ = node.kill();
-    let _ = node.wait();
-    if let Some(child) = peer.as_mut() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    result
+    wait_until_open(addr, ready, poll)?;
+    dispatch_clients(settings, ClientTarget::Tcp(addr))
 }
 
 fn run_stdio(settings: &N2nSettings, cwd: &Path) -> Result<N2nResult, String> {
@@ -176,7 +166,8 @@ fn worker(
             let _ = stream.shutdown(Shutdown::Both);
         }
         ClientTarget::Stdio { cmd, cwd } => {
-            let mut child = spawn_process(cmd, cwd, Stdio::piped(), Stdio::piped())?;
+            let mut node = spawn_process(cmd, cwd, Stdio::piped(), Stdio::piped())?;
+            let child = &mut node.0;
             let mut stdin = child
                 .stdin
                 .take()
@@ -193,8 +184,6 @@ fn worker(
             };
             play_script(settings, &mut session, timeout, &mut local);
             drop(stdin);
-            let _ = child.kill();
-            let _ = child.wait();
         }
     }
     if let Ok(mut acc) = acc.lock() {
@@ -381,12 +370,22 @@ fn expand(template: &[String], addr: &str, port: &str) -> Vec<String> {
         .collect()
 }
 
+/// Own the process until the session ends, including early returns during setup.
+struct NodeProcess(Child);
+
+impl Drop for NodeProcess {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 fn spawn_process(
     command: &[String],
     cwd: &Path,
     stdin: Stdio,
     stdout: Stdio,
-) -> Result<Child, String> {
+) -> Result<NodeProcess, String> {
     let program = command
         .first()
         .ok_or_else(|| "n2n command is empty".to_owned())?;
@@ -400,6 +399,7 @@ fn spawn_process(
         .stdout(stdout)
         .stderr(Stdio::piped())
         .spawn()
+        .map(NodeProcess)
         .map_err(|err| format!("cannot start n2n process `{program}`: {err}"))
 }
 
@@ -459,6 +459,27 @@ mod tests {
             exchange_timeout_ms: 1_000,
             ready_timeout_ms: N2N_DEFAULT_READY_TIMEOUT_MS,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_a_node_after_setup_failure_reaps_it() {
+        let node = spawn_process(
+            &["/bin/sh".into(), "-c".into(), "exit 0".into()],
+            Path::new("."),
+            Stdio::null(),
+            Stdio::null(),
+        )
+        .unwrap();
+        let pid = libc::pid_t::try_from(node.0.id()).unwrap();
+        drop(node);
+        // SAFETY: wait only for our own short-lived child, with no status pointer.
+        let waited = unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
+        assert_eq!(waited, -1, "the node was left for the caller to reap");
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ECHILD)
+        );
     }
 
     #[test]
