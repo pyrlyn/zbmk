@@ -328,7 +328,9 @@ fn reply_matches(message: &N2nMessage, reply: &[u8]) -> bool {
     match message.match_mode {
         N2nMatch::Exact => reply == message.expect.as_bytes(),
         N2nMatch::Line => {
-            let got = std::str::from_utf8(reply).unwrap_or("");
+            let Ok(got) = std::str::from_utf8(reply) else {
+                return false;
+            };
             let got = got.trim_end_matches(['\n', '\r']);
             let expect = message.expect.trim_end_matches(['\n', '\r']);
             got == expect
@@ -490,6 +492,17 @@ mod tests {
         settings.count = 1;
         let result = run(&settings, Path::new(".")).unwrap();
         assert_eq!(result.ok, 1, "{result:?}");
+    }
+
+    #[test]
+    fn invalid_utf8_is_not_an_empty_line() {
+        let message = N2nMessage {
+            send: "ping\n".into(),
+            expect: "\n".into(),
+            match_mode: N2nMatch::Line,
+        };
+        assert!(reply_matches(&message, b"\r\n"));
+        assert!(!reply_matches(&message, b"\xff\n"));
     }
 
     #[test]

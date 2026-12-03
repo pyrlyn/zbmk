@@ -55,7 +55,8 @@ kinds.
 Node and peer stderr is discarded so diagnostic output cannot block an exchange.
 Replies are read until a newline (or EOF after some bytes). `match = "exact"`
 compares the whole reply, including the newline if you put it in `expect`.
-`match = "line"` (default is `exact`) ignores a trailing CR/LF.
+`match = "line"` (default is `exact`) ignores a trailing CR/LF. Invalid UTF-8
+counts as a mismatch, even when the expected line is empty.
 
 ## Suite shape
 
