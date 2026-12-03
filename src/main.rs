@@ -78,7 +78,7 @@ struct RunArgs {
     /// Warm-up runs for every benchmark, overriding the suite.
     #[arg(long)]
     warmups: Option<u32>,
-    /// Print only the JSON report path, no progress (for agents).
+    /// Print only the selected report paths, one per line (for agents).
     #[arg(long)]
     quiet: bool,
 }
