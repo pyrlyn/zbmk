@@ -258,6 +258,9 @@ match = "line"
 | `wasmedge` | `wasmedge --reactor [args] <module> <export> <args…>` |
 | `kwa` | `kwa run [args] <module> <export> <args…>` (no version flag; identified by binary hash) |
 
+Precompiled modules are cached next to the suite in `.zbmk-precompile/`. Changing the
+module contents, compiler path, compiler binary or precompile settings selects a new artifact.
+
 A runtime whose executable is not found is recorded as `unavailable` (or `pending`, when
 the suite sets `on_missing = "pending"`) with a reason in the terminal and in both
 reports; the run continues. A runtime can also be declared `status = "pending"` or

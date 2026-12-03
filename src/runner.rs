@@ -33,7 +33,7 @@ const PRECOMPILE_TIMEOUT_MS: u64 = 60_000;
 const PRECOMPILE_DIR: &str = ".zbmk-precompile";
 /// Timeout of a Wasmtime target probe, in milliseconds.
 const TARGET_PROBE_TIMEOUT_MS: u64 = 10_000;
-/// Hex characters of the module digest used in a precompiled file name.
+/// Hex characters of the compilation cache key used in an artifact name.
 const PRECOMPILE_HASH_CHARS: usize = 16;
 const HTTP_REASON_NEEDS_WASI: &str = "needs WASI (step 5)";
 const HTTP_REASON_GUEST_MISSING: &str = "HTTP guest is not built: rustup target wasm32-wasip2 and cargo-component are not installed (see docs/HTTP_LOAD.md)";
@@ -545,17 +545,29 @@ fn maybe_precompile(
     let Some(program) = runtime.path.as_ref() else {
         return Err("cannot precompile: runtime binary not found".to_owned());
     };
-    precompile_module(program, precompile, module, cwd, settings)
+    precompile_module(
+        program,
+        runtime.info.binary_sha256.as_deref(),
+        precompile,
+        module,
+        cwd,
+        settings,
+    )
 }
 
 fn precompile_module(
     program: &Path,
+    binary_sha256: Option<&str>,
     precompile: &PrecompileConfig,
     module: &Path,
     cwd: &Path,
     settings: RunSettings,
 ) -> std::result::Result<Option<PathBuf>, String> {
-    let digest = provenance::sha256_file(module).map_err(|err| err.to_string())?;
+    let module_sha256 = provenance::sha256_file(module).map_err(|err| err.to_string())?;
+    let binary_sha256 = binary_sha256.ok_or("cannot identify the precompiler binary")?;
+    let key = serde_json::to_vec(&(module_sha256, program, binary_sha256, precompile))
+        .map_err(|err| err.to_string())?;
+    let digest = crate::config::hex_digest(&key);
     let short = &digest[..PRECOMPILE_HASH_CHARS.min(digest.len())];
     let stem = module
         .file_stem()
@@ -864,6 +876,44 @@ mod tests {
         runtimes = ["echo"]
         expect = { stdout = "hello" }
     "#};
+
+    #[cfg(unix)]
+    #[test]
+    fn precompile_cache_distinguishes_compiler_arguments() {
+        let cwd = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("precompile-{}", std::process::id()));
+        std::fs::create_dir_all(&cwd).unwrap();
+        let module = cwd.join("guest.wasm");
+        std::fs::write(&module, b"guest").unwrap();
+        let compile = |flag: &str| {
+            let config = PrecompileConfig {
+                output_ext: ".compiled".into(),
+                args: vec![
+                    "-c".into(),
+                    r#"printf '%s' "$1" > "$2""#.into(),
+                    "compiler".into(),
+                    flag.into(),
+                    "{output}".into(),
+                ],
+            };
+            precompile_module(
+                Path::new("/bin/sh"),
+                Some("compiler-hash"),
+                &config,
+                &module,
+                &cwd,
+                RunSettings::default(),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let first = compile("first");
+        assert_eq!(compile("first"), first);
+        let second = compile("second");
+        assert_eq!(std::fs::read_to_string(second).unwrap(), "second");
+        assert_eq!(std::fs::read_to_string(first).unwrap(), "first");
+    }
 
     #[test]
     fn echo_adapter_runs_verifies_and_summarizes() {
