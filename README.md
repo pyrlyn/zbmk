@@ -138,7 +138,8 @@ empty `tools[].command`, duplicate names, references to unknown runtimes, a `cli
 without `command`, `command` on a non-`cli` runtime, and a Wasm benchmark without
 `module`/`export`. Unknown keys and unknown enum values are rejected by serde (the first
 error, with the field name; JSON errors include line and column). Relative paths are
-resolved against the suite file's directory.
+resolved against the suite file's directory, including paths to tool executables.
+Bare tool names are looked up on `PATH`.
 
 ### Human mode: TOML with comments
 

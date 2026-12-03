@@ -253,7 +253,7 @@ pub fn is_path_spec(spec: &str) -> bool {
 }
 
 /// A relative path in a suite, to be resolved against the suite directory.
-fn is_relative_path_spec(spec: &str) -> bool {
+pub(crate) fn is_relative_path_spec(spec: &str) -> bool {
     is_path_spec(spec) && !Path::new(spec).is_absolute() && !Path::new(spec).has_root()
 }
 

@@ -172,7 +172,12 @@ pub fn run_suite(
             name: tool.name.clone(),
             command: tool.command.clone(),
             version: tool.command.split_first().and_then(|(program, args)| {
-                adapter::find_executable(program)
+                let resolved = if adapter::is_relative_path_spec(program) {
+                    loaded.resolve(program).display().to_string()
+                } else {
+                    program.clone()
+                };
+                adapter::find_executable(&resolved)
                     .and_then(|path| provenance::probe_version(&path, args))
             }),
         })
@@ -964,6 +969,29 @@ mod tests {
         };
         assert!(compile().unwrap_err().contains("precompile failed"));
         assert!(compile().unwrap_err().contains("precompile failed"));
+    }
+
+    #[test]
+    fn relative_tool_program_is_resolved_from_the_suite_directory() {
+        let executable = std::env::current_exe().unwrap();
+        let mut loaded = loaded(ECHO_SUITE);
+        loaded.base_dir = executable.parent().unwrap().to_owned();
+        let program = format!("./{}", executable.file_name().unwrap().to_string_lossy());
+        loaded.suite.tools.push(crate::config::ToolProbe {
+            name: "test-harness".into(),
+            command: vec![program, "--help".into()],
+        });
+        let options = Options {
+            runtimes: vec!["missing".into()],
+            ..Options::default()
+        };
+        let report = run_suite(&loaded, &options, &mut |_| {}).unwrap();
+        assert!(
+            report.tools[0]
+                .version
+                .as_deref()
+                .is_some_and(|line| line.contains("Usage"))
+        );
     }
 
     #[test]
