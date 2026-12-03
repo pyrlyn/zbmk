@@ -101,5 +101,5 @@ mismatch, timeout, a peer crash, and a known-delay RTT.
 
 The comparison table for an `n2n` case shows transport, correctness, the
 ok/mismatch/timeout/failed counts, and exchange p50 / p95 / p99 / max (labelled
-lower-is-better). The terminal summary has a separate n2n table with the same
-numbers.
+lower-is-better). The terminal summary labels the exchange times `ex p50`,
+`ex p95`, `ex p99` and `ex max`.
