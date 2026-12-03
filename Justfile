@@ -38,7 +38,7 @@ http-hello-wasm:
 # skipping the release build keeps the release/ artifacts out of target/
 # (105 MiB after the later dependency cuts; docs/TARGET_SIZE.md).
 bench suite *args:
-    cargo run -q -- run suites/{{suite}}.toml {{args}}
+    cargo run -q --locked -- run suites/{{suite}}.toml {{args}}
 
 # Stripped, LTO-optimized binary for distribution: target/dist/zbmk.
 dist:

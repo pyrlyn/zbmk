@@ -49,7 +49,8 @@ micro-benchmark metric here; the object of the case is sustained load.
 
 The client lives in `src/load.rs`. It uses only the Rust standard library:
 one thread per connection, `std::net::TcpStream`, HTTP/1.1 `GET` with
-keep-alive, and latency timed around each request.
+keep-alive, and latency timed around each request. For close-delimited bodies,
+the client reads through EOF and opens a new connection for the next request.
 
 `wrk`, `oha` and `hey` were not required. If those tools are present they
 are not used, so the numbers stay reproducible from the same source.

@@ -34,6 +34,9 @@ const HTTP_VERSION: &str = "HTTP/1.1";
 const HEADER_END: &[u8] = b"\r\n\r\n";
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 1024 * 1024;
+const NO_CONTENT: u16 = 204;
+const NOT_MODIFIED: u16 = 304;
+const INFORMATIONAL: std::ops::Range<u16> = 100..200;
 
 /// What one measured concurrency level should do.
 #[derive(Debug, Clone)]
@@ -167,6 +170,7 @@ pub fn cold_ttfb(spec: &LoadSpec) -> Result<u64, String> {
 
 /// Timings of one successful HTTP request.
 struct RequestTiming {
+    close: bool,
     /// Connect or write start to the first response byte.
     ttfb_ns: u64,
     /// Write start to the last byte of the response (does not include connect).
@@ -225,6 +229,9 @@ fn worker(
                 local.ok += 1;
                 local.latencies_ns.push(timing.duration_ns as f64);
                 local.ttfbs_ns.push(timing.ttfb_ns as f64);
+                if timing.close {
+                    stream = None;
+                }
             }
             Err(_) => {
                 local.failed += 1;
@@ -271,7 +278,7 @@ fn one_request(
         start: ttfb_start,
         first_byte_ns: None,
     };
-    let (status, body) = read_response(&mut probe)?;
+    let (status, body, close) = read_response(&mut probe)?;
     let ttfb_ns = probe
         .first_byte_ns
         .ok_or_else(|| "server closed the connection without sending a byte".to_owned())?;
@@ -288,12 +295,13 @@ fn one_request(
         return Err("response body did not contain the expected text".to_owned());
     }
     Ok(RequestTiming {
+        close,
         ttfb_ns,
         duration_ns,
     })
 }
 
-fn read_response<R: Read>(stream: &mut R) -> Result<(u16, String), String> {
+fn read_response<R: Read>(stream: &mut R) -> Result<(u16, String, bool), String> {
     let mut buffer = Vec::new();
     let header_end = loop {
         if let Some(pos) = find_subsequence(&buffer, HEADER_END) {
@@ -307,11 +315,22 @@ fn read_response<R: Read>(stream: &mut R) -> Result<(u16, String), String> {
     let header_text = std::str::from_utf8(&buffer[..header_end])
         .map_err(|_| "HTTP headers are not UTF-8".to_owned())?;
     let status = parse_status(header_text)?;
+    let close = header_text.lines().any(|line| {
+        line.split_once(':').is_some_and(|(name, value)| {
+            name.eq_ignore_ascii_case("connection")
+                && value
+                    .split(',')
+                    .any(|v| v.trim().eq_ignore_ascii_case("close"))
+        })
+    });
+    if INFORMATIONAL.contains(&status) || matches!(status, NO_CONTENT | NOT_MODIFIED) {
+        return Ok((status, String::new(), close));
+    }
     let body_start = header_end + HEADER_END.len();
     // RFC 9112: Transfer-Encoding takes precedence over Content-Length.
     if transfer_encoding_is_chunked(header_text) {
         let body = read_chunked_body(stream, &mut buffer, body_start)?;
-        return Ok((status, body));
+        return Ok((status, body, close));
     }
     if let Some(length) = parse_content_length(header_text)? {
         if length > MAX_BODY_BYTES {
@@ -319,12 +338,19 @@ fn read_response<R: Read>(stream: &mut R) -> Result<(u16, String), String> {
         }
         ensure_len(stream, &mut buffer, body_start + length, "body")?;
         let body = String::from_utf8_lossy(&buffer[body_start..body_start + length]).into_owned();
-        Ok((status, body))
+        Ok((status, body, close))
     } else {
-        // No Content-Length and not chunked: use bytes already past the headers
-        // (empty body, or a close-delimited payload that arrived in the same read).
+        // EOF frames the body. Read one extra byte to detect an oversized response.
+        let limit = MAX_BODY_BYTES + 1 - (buffer.len() - body_start);
+        stream
+            .take(limit as u64)
+            .read_to_end(&mut buffer)
+            .map_err(|err| err.to_string())?;
+        if buffer.len() - body_start > MAX_BODY_BYTES {
+            return Err("HTTP body larger than the limit".to_owned());
+        }
         let body = String::from_utf8_lossy(&buffer[body_start..]).into_owned();
-        Ok((status, body))
+        Ok((status, body, true))
     }
 }
 
@@ -587,9 +613,36 @@ mod tests {
     }
 
     #[test]
+    fn close_delimited_body_includes_bytes_after_the_first_read() {
+        let mut stream = SplitRead {
+            parts: vec![
+                b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nhe".to_vec(),
+                b"llo".to_vec(),
+            ],
+            index: 0,
+        };
+        let (_, body, close) = read_response(&mut stream).unwrap();
+        assert_eq!(body, "hello");
+        assert!(close);
+    }
+
+    #[test]
+    fn no_content_does_not_wait_for_eof() {
+        let mut stream = SplitRead {
+            parts: vec![
+                b"HTTP/1.1 204 No Content\r\n\r\n".to_vec(),
+                b"next".to_vec(),
+            ],
+            index: 0,
+        };
+        assert!(read_response(&mut stream).unwrap().1.is_empty());
+        assert_eq!(stream.index, 1);
+    }
+
+    #[test]
     fn chunked_response_decodes_the_body() {
         let raw = wasmtime_like_chunked(b"hello\n");
-        let (status, body) = read_response(&mut std::io::Cursor::new(raw)).unwrap();
+        let (status, body, _) = read_response(&mut std::io::Cursor::new(raw)).unwrap();
         assert_eq!(status, 200);
         assert_eq!(body, "hello\n");
     }
@@ -606,7 +659,7 @@ mod tests {
             parts: vec![raw[..split].to_vec(), raw[split..].to_vec()],
             index: 0,
         };
-        let (status, body) = read_response(&mut stream).unwrap();
+        let (status, body, _) = read_response(&mut stream).unwrap();
         assert_eq!(status, 200);
         assert_eq!(body, "hello\n");
     }

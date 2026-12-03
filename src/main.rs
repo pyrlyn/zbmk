@@ -78,7 +78,7 @@ struct RunArgs {
     /// Warm-up runs for every benchmark, overriding the suite.
     #[arg(long)]
     warmups: Option<u32>,
-    /// Print only the JSON report path, no progress (for agents).
+    /// Print only the selected report paths, one per line (for agents).
     #[arg(long)]
     quiet: bool,
 }
@@ -327,7 +327,7 @@ fn print_n2n_summary(report: &Report) {
     }
     println!();
     println!(
-        "{:<16} {:<16} {:>8} {:>8} {:>10} {:>10} {:>10} {:>10} {:>12} {:>12} {:>12} {:>12}",
+        "{:<16} {:<16} {:>8} {:>8} {:>10} {:>10} {:>10} {:>10} {:>12} {:>12} {:>12} {:>12} {:>12}",
         "benchmark",
         "runtime",
         "transp",
@@ -338,6 +338,7 @@ fn print_n2n_summary(report: &Report) {
         "failed",
         "correct",
         "ex p50",
+        "ex p95",
         "ex p99",
         "ex max"
     );
@@ -347,7 +348,7 @@ fn print_n2n_summary(report: &Report) {
         };
         let summary = n2n.exchange_ns;
         println!(
-            "{:<16} {:<16} {:>8} {:>8} {:>10} {:>10} {:>10} {:>10} {:>12.3} {:>12} {:>12} {:>12}",
+            "{:<16} {:<16} {:>8} {:>8} {:>10} {:>10} {:>10} {:>10} {:>12.3} {:>12} {:>12} {:>12} {:>12}",
             case.benchmark,
             case.runtime,
             n2n.transport,
@@ -359,6 +360,9 @@ fn print_n2n_summary(report: &Report) {
             n2n.correctness_ratio,
             summary
                 .map(|s| duration(s.p50))
+                .unwrap_or_else(|| "-".into()),
+            summary
+                .map(|s| duration(s.p95))
                 .unwrap_or_else(|| "-".into()),
             summary
                 .map(|s| duration(s.p99))

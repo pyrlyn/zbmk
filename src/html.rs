@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use crate::config::Profile;
 use crate::config::RuntimeGroup;
 use crate::report::{Availability, CaseResult, CaseStatus, Report};
-use crate::units::{bytes, duration};
+use crate::units::{bytes, duration, rate};
 
 const STYLE: &str = "\
 body{font:14px/1.45 system-ui,-apple-system,sans-serif;margin:2rem auto;max-width:1200px;\
@@ -125,7 +125,6 @@ fn group_suffix(group: Option<RuntimeGroup>) -> String {
 }
 
 fn benchmark_table(out: &mut String, report: &Report, name: &str, cases: &[&CaseResult]) {
-    let _ = report.suite.profile;
     let _ = write!(out, "<h2>{}</h2><table>", escape(name));
     if cases
         .iter()
@@ -176,11 +175,32 @@ fn benchmark_table(out: &mut String, report: &Report, name: &str, cases: &[&Case
     } else if has_n2n {
         emit_n2n_rows(out, cases);
     } else {
+        if report.suite.profile == Profile::Mobile {
+            emit_cold_and_memory(out, cases);
+        }
+        emit_row(out, "Mean wall", cases, |case| {
+            metric_cell(case, |m| duration(m.wall_ns.mean))
+        });
         emit_row(out, "Median wall", cases, |case| {
             metric_cell(case, |m| duration(m.wall_ns.p50))
         });
         emit_row(out, "p95 wall", cases, |case| {
             metric_cell(case, |m| duration(m.wall_ns.p95))
+        });
+        emit_row(out, "p99 wall", cases, |case| {
+            metric_cell(case, |m| duration(m.wall_ns.p99))
+        });
+        emit_row(out, "Wall stddev", cases, |case| {
+            metric_cell(case, |m| duration(m.wall_ns.stddev))
+        });
+        emit_row(out, "Throughput", cases, |case| {
+            metric_cell(case, |m| rate(m.throughput_per_s))
+        });
+        emit_row(out, "Mean CPU", cases, |case| {
+            metric_cell(case, |m| format!("{:.2}%", m.cpu_percent.mean))
+        });
+        emit_row(out, "Mean cores", cases, |case| {
+            metric_cell(case, |m| format!("{:.2}", m.cores_used_mean))
         });
         emit_row(out, "TTFB p50 (lower is better)", cases, |case| {
             metric_cell(case, |m| match &m.ttfb_ns {
@@ -200,20 +220,35 @@ fn benchmark_table(out: &mut String, report: &Report, name: &str, cases: &[&Case
                 None => "—".to_owned(),
             })
         });
-        emit_row(out, "Peak RSS", cases, |case| {
-            metric_cell(case, |m| bytes(m.peak_rss_bytes.max))
-        });
-        emit_row(out, "Cold start (wall)", cases, |case| {
-            case.cold_start
-                .map_or_else(|| note_or_dash(case), |run| duration(run.wall_ns as f64))
-        });
-        emit_row(out, "Cold TTFB (lower is better)", cases, |case| {
-            case.cold_start
-                .and_then(|run| run.ttfb_ns)
-                .map_or_else(|| note_or_dash(case), |ns| duration(ns as f64))
-        });
+        if report.suite.profile == Profile::Server {
+            emit_cold_and_memory(out, cases);
+        }
     }
     out.push_str("</table>");
+}
+
+fn emit_cold_and_memory(out: &mut String, cases: &[&CaseResult]) {
+    emit_row(out, "Cold start (wall)", cases, |case| {
+        case.cold_start
+            .map_or_else(|| note_or_dash(case), |run| duration(run.wall_ns as f64))
+    });
+    emit_row(out, "Cold TTFB (lower is better)", cases, |case| {
+        case.cold_start
+            .and_then(|run| run.ttfb_ns)
+            .map_or_else(|| note_or_dash(case), |ns| duration(ns as f64))
+    });
+    emit_row(out, "Peak RSS p50", cases, |case| {
+        metric_cell(case, |m| bytes(m.peak_rss_bytes.p50))
+    });
+    emit_row(out, "Peak RSS max", cases, |case| {
+        metric_cell(case, |m| bytes(m.peak_rss_bytes.max))
+    });
+    emit_row(out, "Sampled RSS mean", cases, |case| {
+        metric_cell(case, |m| {
+            m.rss_sampled
+                .map_or_else(|| "—".to_owned(), |s| bytes(s.mean_bytes))
+        })
+    });
 }
 
 fn runtime_group(report: &Report, case: &CaseResult) -> Option<RuntimeGroup> {
@@ -541,14 +576,13 @@ mod tests {
         );
     }
 
-    #[test]
-    fn comparison_table_lists_every_runtime_including_pending() {
+    fn example_report() -> Report {
         use crate::config::{Profile, RunSettings, RuntimeGroup, RuntimeKind};
         use crate::provenance::{BuildInfo, HostInfo};
         use crate::report::{CaseResult, CaseStatus, Report, RuntimeInfo, SuiteInfo, Totals};
         use std::collections::BTreeMap;
 
-        let report = Report {
+        Report {
             format_version: 5,
             suite: SuiteInfo {
                 name: "four".into(),
@@ -644,7 +678,32 @@ mod tests {
                 pending: 1,
                 unavailable: 0,
             },
+        }
+    }
+
+    #[test]
+    fn invoke_profile_orders_documented_metrics() {
+        let mut report = example_report();
+        const ONE_MS_NS: u64 = 1_000_000;
+        const ONE_KIB: u64 = 1024;
+        let run = crate::measure::Measurement {
+            wall_ns: ONE_MS_NS,
+            rss_samples: vec![ONE_KIB],
+            ..Default::default()
         };
+        report.cases[0].metrics = crate::runner::metrics(&[run], None);
+        let server = render(&report);
+        assert!(server.contains("<td>Throughput</td><td>1.00k/s</td>"));
+        assert!(server.find("Mean wall").unwrap() < server.find("Cold start (wall)").unwrap());
+        report.suite.profile = Profile::Mobile;
+        let mobile = render(&report);
+        assert!(mobile.contains("<td>Sampled RSS mean</td><td>1.0 KiB</td>"));
+        assert!(mobile.find("Cold start (wall)").unwrap() < mobile.find("Mean wall").unwrap());
+    }
+
+    #[test]
+    fn comparison_table_lists_every_runtime_including_pending() {
+        let report = example_report();
         let html = render(&report);
         assert!(html.contains("wasmtime-aot"), "{html}");
         assert!(html.contains("kwa-aot"), "{html}");
