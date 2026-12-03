@@ -349,6 +349,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sampled_rss_documentation_names_the_platform_probes() {
+        let row = include_str!("../README.md")
+            .lines()
+            .find(|line| line.starts_with("| Sampled RSS |"))
+            .unwrap();
+        for probe in ["proc_pidinfo", "/proc/<pid>/statm", "GetProcessMemoryInfo"] {
+            assert!(row.contains(probe), "missing {probe} in {row}");
+        }
+    }
+
+    #[test]
     fn current_process_has_a_positive_rss() {
         let rss = process_rss_bytes(std::process::id()).expect("current process RSS");
         assert!(rss > 0, "rss={rss}");

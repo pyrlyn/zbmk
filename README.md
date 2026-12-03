@@ -99,7 +99,7 @@ runs, then `runs` measured runs. Each run is a fresh process.
 | Wall clock | `Instant` (monotonic, ns resolution) from just before `spawn` to the moment `wait4(2)` returns. The waiting thread blocks in `wait4`, so the time is not rounded to a polling interval. |
 | CPU | User and system time from `wait4`'s `rusage`. `cpu_percent` = (user + sys) / wall × 100; `cores_used` is the same as a fraction (above 1 for multi-threaded runtimes). |
 | Peak RSS (OS) | `ru_maxrss` from `wait4` (bytes on macOS, KiB × 1024 on Linux). Reliable even for runs too short to sample. |
-| Sampled RSS | A sampler thread reads the child's RSS (`sysinfo`) every `sample_interval_ms`; the report has min / max / mean over all samples of the measured runs. |
+| Sampled RSS | Every `sample_interval_ms`, a thread reads `proc_pidinfo` on macOS, `/proc/<pid>/statm` on Linux or `GetProcessMemoryInfo` on Windows. The report gives the minimum, maximum and mean across measured runs. |
 | Cold start | Wall time of the first run: process start to exit, nothing warm. |
 | TTFB | Time to first response, lower is better. For invoke cases: spawn to the first stdout byte (cold TTFB is that interval on the cold-start run, distinct from cold-start wall time). For HTTP: connect or request write to the first response byte; `cold_ttfb_ns` is the first request before warm-up. See [`docs/TTFB.md`](docs/TTFB.md). |
 | n2n exchange time | For `kind = "n2n"` only: round-trip time from send to a complete matching reply (p50, p95, p99, max; lower is better), plus correctness (`ok` / mismatch / timeout / failed). See [`docs/N2N.md`](docs/N2N.md). |
