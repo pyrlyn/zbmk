@@ -72,9 +72,13 @@ or another port if you want those examples. Time, CPU and peak RSS on Windows co
 `GetProcessTimes` and `GetProcessMemoryInfo`; a job object is used so a timeout kills the
 process tree.
 
-Reports go to `zbmk-out/<suite>-<unix-ms>.{json,html}`. The exit code is 0 when no case
-failed, 1 when a case failed verification or timed out (skipped runtimes do not fail), and 1
-with an error message for a bad suite or option.
+Reports go to `zbmk-out/<suite>-<unix-ms>.{json,html}`.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | No case failed. Skipped runtimes do not count as failures. |
+| `1` | Invalid suite, invalid run settings, failed case, timeout or other execution error. |
+| `2` | Command-line syntax or argument error, such as an unsupported `--format`. |
 
 ## Commands
 
@@ -107,8 +111,9 @@ runs, then `runs` measured runs. Each run is a fresh process.
 the exit code (default 0), and `stdout` / `stderr` when given, compared as `exact`,
 `trimmed` (default), `contains` or `last_token`. `last_token` compares the last
 whitespace-separated word, because runtimes decorate a function result differently
-(`wasm3` prints `Result: 832040`, wasmtime prints `832040`). A mismatch, a non-zero exit,
-a signal or a timeout fails the case; its numbers are not reported as a result.
+(`wasm3` prints `Result: 832040`, wasmtime prints `832040`). An unexpected exit code,
+output mismatch, signal or timeout fails the case. A non-zero exit code succeeds when
+it matches `expect.exit_code`, as in the `stderr-check` example.
 
 **Provenance.** Each report records: the suite file path and SHA-256; SHA-256 of every guest
 module; each runtime's resolved path, version (`--version`, configurable), binary SHA-256 and
