@@ -119,7 +119,8 @@ target, profile and `RUSTFLAGS`.
 
 ## Profiles
 
-`profile` tunes what the HTML report puts first; the JSON report always has every metric.
+`profile` sets the order of the HTML rows for invoke cases. Both profiles include the
+same metrics. The JSON report always has every metric.
 
 - `server`: mean, p50, p95, p99, stddev, throughput, CPU %, cores, peak RSS, cold start.
 - `mobile`: cold start, peak RSS (p50 and max), sampled RSS, mean, p95, CPU %, and the
