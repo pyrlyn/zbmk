@@ -17,6 +17,7 @@ struct Options {
     delay: Duration,
     crash_after: Option<u64>,
     mismatch: bool,
+    verbose: bool,
 }
 
 fn parse_args() -> Options {
@@ -27,11 +28,13 @@ fn parse_args() -> Options {
         delay: Duration::from_millis(0),
         crash_after: None,
         mismatch: false,
+        verbose: false,
     };
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--stdio" => opts.stdio = true,
+            "--verbose" => opts.verbose = true,
             "--mismatch" => opts.mismatch = true,
             "--listen" => {
                 opts.listen = Some(args.next().expect("--listen needs HOST:PORT"));
@@ -63,6 +66,10 @@ fn parse_args() -> Options {
 
 fn main() {
     let opts = parse_args();
+    if opts.verbose {
+        const LOG_BYTES: usize = 2 * 1024 * 1024;
+        std::io::stderr().write_all(&vec![b'x'; LOG_BYTES]).unwrap();
+    }
     if opts.stdio {
         let stdin = std::io::stdin();
         let stdout = std::io::stdout();

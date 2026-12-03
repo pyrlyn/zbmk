@@ -397,7 +397,8 @@ fn spawn_process(
     cmd.current_dir(cwd)
         .stdin(stdin)
         .stdout(stdout)
-        .stderr(Stdio::piped())
+        // Diagnostics are not part of the exchange. An unread pipe can stall the node.
+        .stderr(Stdio::null())
         .spawn()
         .map(NodeProcess)
         .map_err(|err| format!("cannot start n2n process `{program}`: {err}"))
@@ -480,6 +481,15 @@ mod tests {
             std::io::Error::last_os_error().raw_os_error(),
             Some(libc::ECHILD)
         );
+    }
+
+    #[test]
+    fn verbose_node_can_reply_after_writing_stderr() {
+        let bin = compile_echo_node();
+        let mut settings = settings_stdio(&bin, &["--verbose"]);
+        settings.count = 1;
+        let result = run(&settings, Path::new(".")).unwrap();
+        assert_eq!(result.ok, 1, "{result:?}");
     }
 
     #[test]
