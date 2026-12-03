@@ -132,7 +132,8 @@ Those types also generate [`schema/zbmk-suite.schema.json`](schema/zbmk-suite.sc
 for editors and agents (`zbmk schema`). Both TOML and JSON are deserialized into the same
 types (`#[serde(deny_unknown_fields)]`, closed enums, newtypes for ranges) and then
 `Suite::validate` collects every remaining problem with a JSON pointer: `runs`,
-`timeout_ms`, `sample_interval_ms` or `ops_per_run` below 1, an empty `benchmarks` list or
+`timeout_ms`, `sample_interval_ms`, `ops_per_run`, `load.duration_ms`,
+`n2n.exchange_timeout_ms` or `n2n.ready_timeout_ms` below 1, an empty `benchmarks` list or
 empty `tools[].command`, duplicate names, references to unknown runtimes, a `cli` runtime
 without `command`, `command` on a non-`cli` runtime, and a Wasm benchmark without
 `module`/`export`. Unknown keys and unknown enum values are rejected by serde (the first
