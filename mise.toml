@@ -40,7 +40,7 @@ run = "just http-hello-wasm"
 
 [tasks.bench]
 description = "Run an example suite: mise run bench -- mobile"
-run = "just bench {{args}}"
+run = "just bench"
 
 [tasks.dist]
 description = "Stripped, LTO-optimized binary: target/dist/zbmk"

@@ -43,7 +43,7 @@ jobs:
       - name: Test
         run: mise exec -- cargo test --all-targets --locked
       - name: Smoke run (suites/cli.toml)
-        run: mise exec -- cargo run --locked -- run suites/cli.toml --out target/zbmk-smoke
+        run: mise run bench -- cli --out target/zbmk-smoke
       - name: Validate the four-engines suite
         run: mise exec -- cargo run --locked -- validate suites/four-engines.toml
 
@@ -82,7 +82,7 @@ jobs:
         run: mise exec -- cargo test --all-targets --locked
       - name: Smoke run (suites/cli.toml)
         shell: bash
-        run: mise exec -- cargo run --locked -- run suites/cli.toml --out target/zbmk-smoke
+        run: mise run bench -- cli --out target/zbmk-smoke
       - name: Validate the four-engines suite
         shell: bash
         run: mise exec -- cargo run --locked -- validate suites/four-engines.toml
