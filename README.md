@@ -149,7 +149,7 @@ profile = "mobile"              # server | mobile
 warmups = 1                     # unmeasured runs after the cold-start run
 runs = 10                       # measured runs
 timeout_ms = 30000              # a slower run is killed and the case fails
-sample_interval_ms = 1          # RSS sampling interval
+sample_interval_ms = 1          # RSS sampling interval, independent of the timeout
 
 # Optional. Without [[runtimes]] the five built-in Wasm runtimes are looked up on PATH.
 [[runtimes]]
