@@ -147,6 +147,7 @@ Bare tool names are looked up on `PATH`.
 ```toml
 name = "fib"
 profile = "mobile"              # server | mobile
+record_env = ["RUSTFLAGS"]      # environment recorded in the report
 
 [defaults]
 warmups = 1                     # unmeasured runs after the cold-start run
@@ -173,8 +174,6 @@ binary = "../kwa/cli/build/bin/macosArm64/releaseExecutable/kwa.kexe"
 name = "wasm-tools"
 command = ["wasm-tools", "--version"]
 
-record_env = ["RUSTFLAGS"]      # environment recorded in the report
-
 [[benchmarks]]
 name = "fib-25"
 module = "../guests/fib.wasm"
@@ -185,7 +184,7 @@ runs = 20                       # optional per-benchmark overrides: warmups, run
 expect = { stdout = "75025", mode = "last_token" }
 ```
 
-(`record_env` and `tools` are top-level keys; in TOML put them before the first table.)
+Put `record_env` before the first table. Each `[[tools]]` starts a new tool entry.
 
 ### Agent mode: strict JSON
 

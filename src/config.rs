@@ -1556,6 +1556,21 @@ mod tests {
     }
 
     #[test]
+    fn readme_suite_example_parses_with_top_level_environment() {
+        let readme = include_str!("../README.md");
+        let example = readme
+            .split_once("```toml\n")
+            .unwrap()
+            .1
+            .split_once("```")
+            .unwrap()
+            .0;
+        let suite = parse(toml_path(), example).unwrap();
+        assert_eq!(suite.record_env, ["RUSTFLAGS"]);
+        assert_eq!(suite.tools[0].name, "wasm-tools");
+    }
+
+    #[test]
     fn n2n_suite_parses_from_toml_and_json() {
         let toml = parse(
             toml_path(),
