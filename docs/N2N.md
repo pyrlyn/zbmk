@@ -50,7 +50,7 @@ kinds.
   port accepts connections, then opens `concurrency` client connections. Use
   `{addr}` as `127.0.0.1:PORT` (for `--listen {addr}`) or `{port}` alone.
 - **stdio.** zbmk starts one node process per concurrent session and talks on
-  that process's stdin/stdout. `peer_command` is rejected: zbmk is the peer.
+  that process's stdin/stdout. Suite validation rejects `peer_command` because zbmk is the peer.
 
 Node and peer stderr is discarded so diagnostic output cannot block an exchange.
 Replies are read until a newline (or EOF after some bytes). `match = "exact"`

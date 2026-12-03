@@ -609,6 +609,11 @@ impl Suite {
                             format!("{prefix}/n2n/ready_timeout_ms"),
                             PositiveU64(n2n.ready_timeout_ms),
                         );
+                        if n2n.transport == N2nTransport::Stdio && n2n.peer_command.is_some() {
+                            errors.push(format!(
+                                "{prefix}/n2n/peer_command: only TCP supports a peer command"
+                            ));
+                        }
                         if n2n.command.is_empty() {
                             errors.push(format!(
                                 "{prefix}/n2n/command: benchmark `{}` is `n2n` and needs a non-empty `n2n.command`",
@@ -1525,6 +1530,29 @@ mod tests {
         ] {
             assert!(errors.iter().any(|e| e.starts_with(pointer)), "{errors:?}");
         }
+    }
+
+    #[test]
+    fn stdio_peer_is_rejected_during_validation() {
+        let errors = invalid_errors(parse_err(
+            toml_path(),
+            indoc! {r#"
+            name = "stdio"
+            [[benchmarks]]
+            name = "echo"
+            kind = "n2n"
+            [benchmarks.n2n]
+            transport = "stdio"
+            command = ["node"]
+            peer_command = ["peer"]
+            messages = [{send = "ping", expect = "pong"}]
+        "#},
+        ));
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.starts_with("/benchmarks/0/n2n/peer_command:"))
+        );
     }
 
     #[test]
