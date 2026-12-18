@@ -58,6 +58,8 @@ kinds.
   `{addr}` as `127.0.0.1:PORT` (for `--listen {addr}`) or `{port}` alone.
 - **stdio.** zbmk starts one node process per concurrent session and talks on
   that process's stdin/stdout. Suite validation rejects `peer_command` because zbmk is the peer.
+  On Unix zbmk waits for the reply with `poll(2)`. On Windows it checks the pipe once a
+  millisecond, so stdio exchange times there are rounded up to that interval.
 
 Node and peer stderr is discarded so diagnostic output cannot block an exchange.
 Replies are read until a newline (or EOF after some bytes). `match = "exact"`

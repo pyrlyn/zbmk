@@ -24,6 +24,10 @@ pub const N2N_DEFAULT_EXCHANGE_TIMEOUT_MS: u64 = 1_000;
 /// How long we wait for a listening node to accept TCP, in milliseconds.
 pub const N2N_DEFAULT_READY_TIMEOUT_MS: u64 = 10_000;
 
+/// Longest wait for one read of a stdio node's pipe before the deadline is checked again,
+/// in milliseconds.
+const STDIO_POLL_MS: u64 = 1;
+
 /// Runs the n2n script against one node (and optional peer process).
 pub fn run(settings: &N2nSettings, cwd: &Path) -> Result<N2nResult, String> {
     if settings.command.is_empty() {
@@ -218,9 +222,10 @@ struct StdioSession<'a> {
 }
 
 /// Reads a child pipe, returning `WouldBlock` when no data is ready so the n2n
-/// deadline loop can stop without hanging. On Unix the pipe is set non-blocking;
-/// on Windows `SetNamedPipeHandleState(PIPE_NOWAIT)` is rejected on anonymous
-/// pipes, so we peek first.
+/// deadline loop can stop without hanging. On Unix the pipe is set non-blocking and
+/// `poll(2)` waits up to [`STDIO_POLL_MS`] for data, returning the moment a byte arrives,
+/// so a reply is not timed to the end of a sleep. On Windows
+/// `SetNamedPipeHandleState(PIPE_NOWAIT)` is rejected on anonymous pipes, so we peek first.
 struct PollingStdout {
     inner: std::process::ChildStdout,
 }
@@ -232,9 +237,25 @@ impl Read for PollingStdout {
             match crate::win::pipe_bytes_available(&self.inner)? {
                 None => return Ok(0),
                 Some(0) => {
+                    thread::sleep(Duration::from_millis(STDIO_POLL_MS));
                     return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock));
                 }
                 Some(_) => {}
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let mut fds = libc::pollfd {
+                fd: self.inner.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let wait_ms = libc::c_int::try_from(STDIO_POLL_MS).unwrap_or(1);
+            // SAFETY: `fds` is one valid `pollfd` for a pipe end this struct owns.
+            let ready = unsafe { libc::poll(&mut fds, 1, wait_ms) };
+            if ready == 0 {
+                return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock));
             }
         }
         self.inner.read(buf)
@@ -315,9 +336,8 @@ fn read_reply<R: Read>(
                 }
             }
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(1));
-            }
+            // The reader has already waited (a pipe poll or the socket read timeout).
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
             Err(err) if err.kind() == std::io::ErrorKind::TimedOut => {
                 return Err(ExchangeErr::Timeout);
             }
@@ -601,6 +621,21 @@ mod tests {
         assert_eq!(result.ok, 0, "{result:?}");
         assert!(result.timeout >= 1, "{result:?}");
         assert!(result.correctness_ratio == 0.0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stdio_exchange_time_is_not_rounded_up_to_the_poll_sleep() {
+        // An echo answers in well under a millisecond. Sleeping between reads of the pipe
+        // made every exchange last at least one sleep.
+        let bin = compile_echo_node();
+        let mut settings = settings_stdio(&bin, &[]);
+        settings.count = 50;
+        let result = run(&settings, Path::new(".")).unwrap();
+        assert_eq!(result.ok, 50, "{result:?}");
+        let fastest = result.exchange_ns.expect("rtt").min;
+        let poll_sleep = Duration::from_millis(STDIO_POLL_MS).as_nanos() as f64;
+        assert!(fastest < poll_sleep, "fastest exchange took {fastest} ns");
     }
 
     #[test]
