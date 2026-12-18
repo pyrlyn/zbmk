@@ -1,3 +1,10 @@
+---
+title: "Node-to-node (n2n) benchmarks"
+tags:
+  - zbmk
+  - reference
+---
+
 # Node-to-node (`n2n`) benchmarks
 
 A third case kind, next to `invoke` (a function call or one-shot command) and
@@ -37,7 +44,7 @@ Report `format_version` is 5.
 
 Percentiles use zbmk's usual method: sort the samples and interpolate linearly
 at rank `(p / 100) * (n - 1)` (the default in spreadsheets and NumPy). See
-[`docs/TTFB.md`](TTFB.md).
+[[TTFB|`docs/TTFB.md`]].
 
 A case is `ok` only when every exchange matched. Pending and unavailable
 runtimes still appear as columns, with the reason, the same as for the other

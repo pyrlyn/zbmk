@@ -1,3 +1,10 @@
+---
+title: "Time to first response (TTFB)"
+tags:
+  - zbmk
+  - reference
+---
+
 # Time to first response (TTFB)
 
 TTFB is the time from the start of a run or request to the first byte of the

@@ -345,6 +345,7 @@ with mise and runs fmt, clippy, the tests and `zbmk run suites/cli.toml` on Linu
 when that job is green, macOS arm64 and Windows x86_64 run in parallel. Crates and tools, each with its reason: [`toolchain.md`](toolchain.md).
 What fills `target/` and what shrinks it, including the effect of dropping `jsonschema`:
 [`docs/TARGET_SIZE.md`](docs/TARGET_SIZE.md).
+Architecture, module and build notes start at [`docs/Home.md`](docs/Home.md).
 
 ## Limitations (first version)
 
