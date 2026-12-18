@@ -30,7 +30,7 @@ explains how one is cut.
 | --- | --- |
 | `zbmk run <suite>` | Runs a suite and writes the reports. |
 | `zbmk validate <suite>` | Parses and validates a suite without running it. |
-| `zbmk init [PATH]` | Builds a suite file by asking questions on stdin. `PATH` defaults to `suite.toml`; an existing file is not overwritten. |
+| `zbmk init [PATH]` | Builds a suite file by asking questions on stdin. `PATH` defaults to `suite.toml`; a `.json` path gets the JSON format. An existing file is not overwritten. |
 | `zbmk schema [--report] [--write FILE]` | Prints or writes the JSON Schema of suites, or of reports with `--report`. |
 
 Options of `zbmk run`:
