@@ -32,7 +32,7 @@ Per case the report records:
 | `exchanges` | `ok + mismatch + timeout + failed` |
 | `ok` | replies that matched `expect` |
 | `mismatch` | a complete reply that did not match |
-| `timeout` | no complete reply within `exchange_timeout_ms` |
+| `timeout` | no complete reply within `exchange_timeout_ms`. A reply that arrives after its deadline is dropped when it comes: it is not taken as the reply to a later message |
 | `failed` | connect, I/O or crash errors that are not a clean timeout or mismatch |
 | `correctness_ratio` | `ok / exchanges` (0 when nothing ran) |
 | `exchange_ns` | round-trip time from send to a complete matching reply, over `ok` exchanges only. Lower is better. The summary includes min, max, mean, sample stddev, p50, p95 and p99. `null` when no exchange succeeded. |
@@ -102,7 +102,7 @@ list, or `count` / `concurrency` of 0.
 The committed example is [`suites/n2n.toml`](../suites/n2n.toml). The unit
 tests compile `tests/fixtures/echo_node.rs` (a std-only line echo with
 `--delay-ms`, `--crash-after` and `--mismatch`) and cover stdio, TCP,
-mismatch, timeout, a peer crash, and a known-delay RTT.
+mismatch, timeout, a late reply, a peer crash, and a known-delay RTT.
 
 ## HTML and text reports
 

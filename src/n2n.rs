@@ -197,7 +197,14 @@ fn worker(
 }
 
 trait Session {
-    fn send_and_recv(&mut self, send: &[u8], timeout: Duration) -> Result<Vec<u8>, ExchangeErr>;
+    /// `late` counts earlier exchanges of this session that timed out and whose replies may
+    /// still arrive; that many lines are skipped before a line counts as this reply.
+    fn send_and_recv(
+        &mut self,
+        send: &[u8],
+        timeout: Duration,
+        late: &mut u64,
+    ) -> Result<Vec<u8>, ExchangeErr>;
 }
 
 enum ExchangeErr {
@@ -235,32 +242,48 @@ impl Read for PollingStdout {
 }
 
 impl Session for TcpStream {
-    fn send_and_recv(&mut self, send: &[u8], timeout: Duration) -> Result<Vec<u8>, ExchangeErr> {
+    fn send_and_recv(
+        &mut self,
+        send: &[u8],
+        timeout: Duration,
+        late: &mut u64,
+    ) -> Result<Vec<u8>, ExchangeErr> {
         self.set_read_timeout(Some(timeout))
             .map_err(|err| ExchangeErr::Failed(err.to_string()))?;
         self.write_all(send)
             .map_err(|err| ExchangeErr::Failed(err.to_string()))?;
         self.flush()
             .map_err(|err| ExchangeErr::Failed(err.to_string()))?;
-        read_reply(self, timeout)
+        read_reply(self, timeout, late)
     }
 }
 
 impl Session for StdioSession<'_> {
-    fn send_and_recv(&mut self, send: &[u8], timeout: Duration) -> Result<Vec<u8>, ExchangeErr> {
+    fn send_and_recv(
+        &mut self,
+        send: &[u8],
+        timeout: Duration,
+        late: &mut u64,
+    ) -> Result<Vec<u8>, ExchangeErr> {
         self.stdin
             .write_all(send)
             .map_err(|err| ExchangeErr::Failed(err.to_string()))?;
         self.stdin
             .flush()
             .map_err(|err| ExchangeErr::Failed(err.to_string()))?;
-        read_reply(&mut self.stdout, timeout)
+        read_reply(&mut self.stdout, timeout, late)
     }
 }
 
-fn read_reply<R: Read>(reader: &mut R, timeout: Duration) -> Result<Vec<u8>, ExchangeErr> {
+fn read_reply<R: Read>(
+    reader: &mut R,
+    timeout: Duration,
+    late: &mut u64,
+) -> Result<Vec<u8>, ExchangeErr> {
     // Line-oriented: read until '\n' or EOF. The socket/pipe already has a read timeout
     // where we could set one (TCP). For stdio we poll with a deadline.
+    // A reply that missed its own deadline is still in the stream: the first `late` lines
+    // answer earlier messages and are dropped, so they are not timed as this reply.
     let deadline = Instant::now() + timeout;
     let mut buf = Vec::new();
     let mut byte = [0u8; 1];
@@ -270,7 +293,7 @@ fn read_reply<R: Read>(reader: &mut R, timeout: Duration) -> Result<Vec<u8>, Exc
         }
         match reader.read(&mut byte) {
             Ok(0) => {
-                if buf.is_empty() {
+                if buf.is_empty() || *late > 0 {
                     return Err(ExchangeErr::Failed("peer closed the connection".to_owned()));
                 }
                 return Ok(buf);
@@ -278,7 +301,12 @@ fn read_reply<R: Read>(reader: &mut R, timeout: Duration) -> Result<Vec<u8>, Exc
             Ok(_) => {
                 buf.push(byte[0]);
                 if byte[0] == b'\n' {
-                    return Ok(buf);
+                    if *late == 0 {
+                        return Ok(buf);
+                    }
+                    *late -= 1;
+                    buf.clear();
+                    continue;
                 }
                 if buf.len() > 1024 * 1024 {
                     return Err(ExchangeErr::Failed(
@@ -304,10 +332,11 @@ fn play_script(
     timeout: Duration,
     local: &mut ExchangeAccum,
 ) {
+    let mut late = 0;
     for _ in 0..settings.count {
         for message in &settings.messages {
             let start = Instant::now();
-            match session.send_and_recv(message.send.as_bytes(), timeout) {
+            match session.send_and_recv(message.send.as_bytes(), timeout, &mut late) {
                 Ok(reply) => {
                     let elapsed = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
                     if reply_matches(message, &reply) {
@@ -317,7 +346,10 @@ fn play_script(
                         local.mismatch += 1;
                     }
                 }
-                Err(ExchangeErr::Timeout) => local.timeout += 1,
+                Err(ExchangeErr::Timeout) => {
+                    local.timeout += 1;
+                    late += 1;
+                }
                 Err(ExchangeErr::Failed(_reason)) => local.failed += 1,
             }
         }
@@ -569,6 +601,20 @@ mod tests {
         assert_eq!(result.ok, 0, "{result:?}");
         assert!(result.timeout >= 1, "{result:?}");
         assert!(result.correctness_ratio == 0.0);
+    }
+
+    #[test]
+    fn late_reply_is_not_credited_to_a_later_exchange() {
+        // The node answers every 250 ms and each exchange waits 100 ms, so no reply is ever in
+        // time. The reply to the first message arrives while the third exchange is waiting.
+        let bin = compile_echo_node();
+        let mut settings = settings_stdio(&bin, &["--delay-ms", "250"]);
+        settings.exchange_timeout_ms = 100;
+        settings.count = 5;
+        let result = run(&settings, Path::new(".")).unwrap();
+        assert_eq!(result.ok, 0, "{result:?}");
+        assert_eq!(result.timeout, 5, "{result:?}");
+        assert!(result.exchange_ns.is_none(), "{result:?}");
     }
 
     #[test]
