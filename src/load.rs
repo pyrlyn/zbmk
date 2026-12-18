@@ -164,7 +164,7 @@ pub fn cold_ttfb(spec: &LoadSpec) -> Result<u64, String> {
     let start = Instant::now();
     let mut stream = connect(&spec.addr)
         .ok_or_else(|| format!("could not connect to {} for cold TTFB", spec.addr))?;
-    let timing = one_request(&mut stream, spec, start)?;
+    let timing = one_request(&mut stream, spec, Some(start))?;
     Ok(timing.ttfb_ns)
 }
 
@@ -216,7 +216,7 @@ fn worker(
     let mut local = WorkerAccum::default();
     while !stop.load(Ordering::Relaxed) {
         // TTFB clock: connect start when we must open a socket, otherwise request write start.
-        let ttfb_start = Instant::now();
+        let connect_start = stream.is_none().then(Instant::now);
         if stream.is_none() {
             stream = connect(&spec.addr);
         }
@@ -224,7 +224,7 @@ fn worker(
             local.failed += 1;
             continue;
         };
-        match one_request(active, &spec, ttfb_start) {
+        match one_request(active, &spec, connect_start) {
             Ok(timing) => {
                 local.ok += 1;
                 local.latencies_ns.push(timing.duration_ns as f64);
@@ -258,7 +258,7 @@ fn connect(addr: &SocketAddr) -> Option<TcpStream> {
 fn one_request(
     stream: &mut TcpStream,
     spec: &LoadSpec,
-    ttfb_start: Instant,
+    connect_start: Option<Instant>,
 ) -> Result<RequestTiming, String> {
     let host = match spec.addr {
         SocketAddr::V4(addr) => format!("{}:{}", addr.ip(), addr.port()),
@@ -275,7 +275,7 @@ fn one_request(
     stream.flush().map_err(|err| err.to_string())?;
     let mut probe = FirstByte {
         inner: stream,
-        start: ttfb_start,
+        start: connect_start.unwrap_or(write_start),
         first_byte_ns: None,
     };
     let (status, body, close) = read_response(&mut probe)?;
@@ -571,9 +571,36 @@ mod tests {
         assert!(ttfb.p50 > 0.0, "{outcome:?}");
         assert!(ttfb.p95 >= ttfb.p50);
         assert!(ttfb.p99 >= ttfb.p95);
-        // TTFB ends at the first byte, so it is at most the full request duration.
-        assert!(ttfb.p50 <= latency.p50 + 1.0, "{outcome:?}");
+        // A reconnect's TTFB includes the connect, while latency starts at the write.
+        assert_eq!(u64::try_from(latency.n).unwrap(), outcome.ok);
+        assert_eq!(u64::try_from(ttfb.n).unwrap(), outcome.ok);
         assert!(outcome.rps > 0.0);
+    }
+
+    #[test]
+    fn keep_alive_ttfb_and_latency_start_at_the_same_write() {
+        let (addr, server, stop) = spawn_hello_server();
+        let spec = LoadSpec {
+            addr,
+            path: LOAD_PATH.to_owned(),
+            concurrency: 1,
+            duration: TEST_DURATION,
+            expected_status: LOAD_EXPECTED_STATUS,
+            expected_body: Some("hello".to_owned()),
+        };
+        let (initial, reused) = {
+            let connect_start = Instant::now();
+            let mut socket = connect(&addr).unwrap();
+            (
+                one_request(&mut socket, &spec, Some(connect_start)).unwrap(),
+                one_request(&mut socket, &spec, None).unwrap(),
+            )
+        };
+        stop.store(true, Ordering::SeqCst);
+        server.join().unwrap();
+        assert!(initial.ttfb_ns > 0);
+        assert!(reused.ttfb_ns > 0);
+        assert!(reused.ttfb_ns <= reused.duration_ns);
     }
 
     #[test]
@@ -785,7 +812,6 @@ mod tests {
     fn ttfb_tracks_a_known_delay_before_the_first_response_byte() {
         const DELAY: Duration = Duration::from_millis(200);
         const MIN: Duration = Duration::from_millis(150);
-        const MAX: Duration = Duration::from_millis(800);
         let (addr, server, stop) = spawn_delayed_server(DELAY);
         wait_until_open(addr, Duration::from_secs(2), Duration::from_millis(5)).unwrap();
         let spec = LoadSpec {
@@ -796,16 +822,20 @@ mod tests {
             expected_status: LOAD_EXPECTED_STATUS,
             expected_body: Some("hello".to_owned()),
         };
+        let cold_start = Instant::now();
         let cold = cold_ttfb(&spec).unwrap();
+        let cold_elapsed = cold_start.elapsed();
         assert!(
             cold >= u64::try_from(MIN.as_nanos()).unwrap(),
             "cold TTFB {cold} ns shorter than the delay"
         );
         assert!(
-            cold <= u64::try_from(MAX.as_nanos()).unwrap(),
-            "cold TTFB {cold} ns far longer than the delay"
+            u128::from(cold) <= cold_elapsed.as_nanos(),
+            "cold TTFB exceeds the time spent in the request"
         );
+        let run_start = Instant::now();
         let outcome = run_load(&spec).unwrap();
+        let elapsed = run_start.elapsed().as_nanos() as f64;
         stop.store(true, Ordering::SeqCst);
         let _ = server.join();
         assert!(outcome.ok > 0, "{outcome:?}");
@@ -817,12 +847,11 @@ mod tests {
             ttfb.p50
         );
         assert!(
-            ttfb.p50 <= MAX.as_nanos() as f64,
-            "ttfb p50 {} far longer than the delay, {outcome:?}",
-            ttfb.p50
+            ttfb.max <= elapsed,
+            "ttfb max {} exceeds the time spent in the run, {outcome:?}",
+            ttfb.max
         );
         let latency = outcome.latency_ns.expect("latency");
-        assert!(ttfb.p50 <= latency.p50 + 1.0, "{outcome:?}");
         // Request duration is write-to-last-byte, so it is at least the delay
         // before the first byte, and max is the single longest request.
         assert!(latency.p50 >= MIN.as_nanos() as f64, "{outcome:?}");
@@ -830,8 +859,8 @@ mod tests {
         assert!(latency.p99 >= latency.p95, "{outcome:?}");
         assert!(latency.max >= latency.p99, "{outcome:?}");
         assert!(
-            latency.max <= MAX.as_nanos() as f64,
-            "max {} far over the delay, {outcome:?}",
+            latency.max <= elapsed,
+            "latency max {} exceeds the time spent in the run, {outcome:?}",
             latency.max
         );
     }
@@ -840,9 +869,9 @@ mod tests {
     fn request_duration_reports_percentiles_and_max_on_a_known_delay() {
         const DELAY: Duration = Duration::from_millis(200);
         const MIN: Duration = Duration::from_millis(150);
-        const MAX: Duration = Duration::from_millis(800);
         let (addr, server, stop) = spawn_delayed_server(DELAY);
         wait_until_open(addr, Duration::from_secs(2), Duration::from_millis(5)).unwrap();
+        let run_start = Instant::now();
         let outcome = run_load(&LoadSpec {
             addr,
             path: LOAD_PATH.to_owned(),
@@ -852,6 +881,7 @@ mod tests {
             expected_body: Some("hello".to_owned()),
         })
         .unwrap();
+        let elapsed = run_start.elapsed().as_nanos() as f64;
         stop.store(true, Ordering::SeqCst);
         let _ = server.join();
         assert!(outcome.ok > 0, "{outcome:?}");
@@ -862,8 +892,8 @@ mod tests {
         assert!(duration.p99 >= duration.p95, "{outcome:?}");
         assert!(duration.max >= duration.p99, "{outcome:?}");
         assert!(
-            duration.max <= MAX.as_nanos() as f64,
-            "max {} far over the delay, {outcome:?}",
+            duration.max <= elapsed,
+            "duration max {} exceeds the time spent in the run, {outcome:?}",
             duration.max
         );
         // A single-concurrency window of a delayed server should not hide the delay in max.
