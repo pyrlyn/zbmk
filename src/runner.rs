@@ -103,7 +103,7 @@ pub fn run_suite(
             continue;
         }
         if let Some(binary) = options.binaries.get(&config.name) {
-            config.binary = Some(binary.clone());
+            config.binary = Some(from_working_dir(binary));
         }
         let adapter = adapter::build(&config, &loaded.base_dir);
         let size_path = config.size_path.as_deref().map(|path| loaded.resolve(path));
@@ -207,6 +207,16 @@ pub fn run_suite(
         cases,
         totals,
     })
+}
+
+/// A `--bin` executable is typed on the command line, so a relative path names a file under
+/// the working directory. It is made absolute here because paths in the runtime config are
+/// resolved against the suite directory.
+fn from_working_dir(spec: &str) -> String {
+    if !adapter::is_relative_path_spec(spec) {
+        return spec.to_owned();
+    }
+    std::path::absolute(spec).map_or_else(|_| spec.to_owned(), |path| path.display().to_string())
 }
 
 fn check_names(

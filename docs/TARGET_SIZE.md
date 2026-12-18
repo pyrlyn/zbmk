@@ -1,3 +1,10 @@
+---
+title: "target/ size"
+tags:
+  - zbmk
+  - research
+---
+
 # target/ size
 
 What fills zbmk's `target/` directory, and what shrinks it, measured on 2026-12-01 on an

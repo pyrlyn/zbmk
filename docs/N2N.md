@@ -1,3 +1,10 @@
+---
+title: "Node-to-node (n2n) benchmarks"
+tags:
+  - zbmk
+  - reference
+---
+
 # Node-to-node (`n2n`) benchmarks
 
 A third case kind, next to `invoke` (a function call or one-shot command) and
@@ -25,7 +32,7 @@ Per case the report records:
 | `exchanges` | `ok + mismatch + timeout + failed` |
 | `ok` | replies that matched `expect` |
 | `mismatch` | a complete reply that did not match |
-| `timeout` | no complete reply within `exchange_timeout_ms` |
+| `timeout` | no complete reply within `exchange_timeout_ms`. A reply that arrives after its deadline is dropped when it comes: it is not taken as the reply to a later message |
 | `failed` | connect, I/O or crash errors that are not a clean timeout or mismatch |
 | `correctness_ratio` | `ok / exchanges` (0 when nothing ran) |
 | `exchange_ns` | round-trip time from send to a complete matching reply, over `ok` exchanges only. Lower is better. The summary includes min, max, mean, sample stddev, p50, p95 and p99. `null` when no exchange succeeded. |
@@ -37,7 +44,7 @@ Report `format_version` is 5.
 
 Percentiles use zbmk's usual method: sort the samples and interpolate linearly
 at rank `(p / 100) * (n - 1)` (the default in spreadsheets and NumPy). See
-[`docs/TTFB.md`](TTFB.md).
+[[TTFB|`docs/TTFB.md`]].
 
 A case is `ok` only when every exchange matched. Pending and unavailable
 runtimes still appear as columns, with the reason, the same as for the other
@@ -51,6 +58,8 @@ kinds.
   `{addr}` as `127.0.0.1:PORT` (for `--listen {addr}`) or `{port}` alone.
 - **stdio.** zbmk starts one node process per concurrent session and talks on
   that process's stdin/stdout. Suite validation rejects `peer_command` because zbmk is the peer.
+  On Unix zbmk waits for the reply with `poll(2)`. On Windows it checks the pipe once a
+  millisecond, so stdio exchange times there are rounded up to that interval.
 
 Node and peer stderr is discarded so diagnostic output cannot block an exchange.
 Replies are read until a newline (or EOF after some bytes). `match = "exact"`
@@ -95,7 +104,7 @@ list, or `count` / `concurrency` of 0.
 The committed example is [`suites/n2n.toml`](../suites/n2n.toml). The unit
 tests compile `tests/fixtures/echo_node.rs` (a std-only line echo with
 `--delay-ms`, `--crash-after` and `--mismatch`) and cover stdio, TCP,
-mismatch, timeout, a peer crash, and a known-delay RTT.
+mismatch, timeout, a late reply, a peer crash, and a known-delay RTT.
 
 ## HTML and text reports
 

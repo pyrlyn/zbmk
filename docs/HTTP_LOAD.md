@@ -1,3 +1,10 @@
+---
+title: "HTTP load case"
+tags:
+  - zbmk
+  - reference
+---
+
 # HTTP load case
 
 This document describes the `http-hello` benchmark in `suites/four-engines.toml`:
@@ -26,7 +33,7 @@ During the measured window the built-in load client records:
 
 Before warm-up, zbmk issues one request on a fresh connection and records
 `cold_ttfb_ns`: connect start to the first response byte. See
-[`docs/TTFB.md`](TTFB.md).
+[[TTFB|`docs/TTFB.md`]].
 
 The engine columns are always present. A config that cannot serve is
 marked `pending` or `unavailable` with a reason, never silently omitted.
@@ -108,4 +115,4 @@ p50, p95 and p99 of request duration and TTFB use zbmk's usual method: the
 samples are sorted, then the value is linearly interpolated between ranks
 with `rank = (p / 100) * (n - 1)` (the default in spreadsheets and NumPy).
 `max` is the largest sample, not a percentile. See `src/stats.rs` and
-[`docs/TTFB.md`](TTFB.md).
+[[TTFB|`docs/TTFB.md`]].
