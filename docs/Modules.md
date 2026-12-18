@@ -183,6 +183,7 @@ Unit tests live next to the code in each module. The integration tests in
 
 | File | Checks |
 | --- | --- |
+| [`tests/cli_bin.rs`](../tests/cli_bin.rs) | A relative `--bin` path is resolved against the working directory. |
 | [`tests/cli_exit.rs`](../tests/cli_exit.rs) | Exit codes `1` and `2`, and that the README documents them. |
 | [`tests/cli_output.rs`](../tests/cli_output.rs) | `--quiet` prints the JSON and HTML report paths, and the help text says so. |
 | [`tests/cli_n2n.rs`](../tests/cli_n2n.rs) | The terminal summary matches the percentiles in the n2n JSON report. |

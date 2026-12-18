@@ -41,7 +41,7 @@ Options of `zbmk run`:
 | `--format json,html` | Report formats to write. Default both. |
 | `--runtime NAME` | Only this runtime. Repeatable. |
 | `--bench NAME` | Only this benchmark. Repeatable. |
-| `--bin NAME=PATH` | Use this executable for a runtime, replacing the suite's `binary`. Repeatable. |
+| `--bin NAME=PATH` | Use this executable for a runtime, replacing the suite's `binary`. A relative `PATH` is resolved against the working directory, not the suite file. Repeatable. |
 | `--runs N` | Measured runs for every benchmark, overriding the suite. |
 | `--warmups N` | Warm-up runs for every benchmark, overriding the suite. |
 | `--quiet` | Print only the report paths, one per line. |
