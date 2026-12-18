@@ -333,6 +333,8 @@ version 5 reports are handled: [pyrlyn/benchcharts#zbmk-reports](https://github.
 mise install
 mise run check        # or `mise exec -- just check`: cargo fmt --check, clippy -D warnings, tests
 mise run schema       # regenerate schema/*.json after changing the suite or report types
+mise run smoke        # CI example suite: cargo run --locked -- run suites/cli.toml
+mise run validate     # cargo run --locked -- validate suites/four-engines.toml
 mise run bench -- mobile  # dev build + example suite (zbmk's own optimization does not affect results)
 mise run dist         # stripped LTO binary for distribution (target/dist/zbmk)
 mise run package      # host release archive under dist/ (same names as a GitHub Release)

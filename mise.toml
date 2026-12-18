@@ -49,3 +49,11 @@ run = "just dist"
 description = "Host release archive: dist/zbmk-vVERSION-OS-ARCH.tar.gz"
 run = "just package"
 
+[tasks.smoke]
+description = "Run the CI example suite: cargo run --locked -- run suites/cli.toml (extra args pass through, e.g. -- --out target/zbmk-smoke)"
+run = "cargo run --locked -q -- run suites/cli.toml"
+
+[tasks.validate]
+description = "Validate suites/four-engines.toml (same command as CI)"
+run = "cargo run --locked -q -- validate suites/four-engines.toml"
+
