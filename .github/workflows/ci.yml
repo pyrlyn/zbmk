@@ -1,5 +1,9 @@
 # zbmk CI: fmt, clippy with -D warnings, the tests and a smoke run of the CLI example suite.
-# Linux x86_64 is the gate; when it is green, macOS arm64 and Windows x86_64 run in parallel.
+# Order: fmt and clippy on Linux, then the Linux x86_64 tests, then macOS arm64 and Windows x86_64
+# in parallel; a failed job stops the rest. macOS and Windows run fmt and clippy too.
+# A pull request starts CI once, when it is opened or marked ready for review; drafts and later
+# pushes start nothing. Comment `/ci` or `run ci` on the pull request to run it for the last commit
+# (ci-command.yml). `manual-result` copies the result of such a run to the commit.
 # Windows is supported: process trees are job objects, CPU and peak RSS come from GetProcessTimes
 # and GetProcessMemoryInfo. Self-contained on purpose: the shared pyrlyn/ci ci-rust.yml on `main`
 # currently fails to load ("workflow file issue"), so nothing here depends on it.
@@ -10,11 +14,13 @@ on:
     branches: [main]
   pull_request:
     branches: [main, feat/zbmk-v1, feat/four-engines, feat/ttfb, feat/http-request-duration, feat/n2n, feat/tests]
+    types: [opened, reopened, ready_for_review]
   workflow_dispatch:
 
+# A pull request and the manual runs on its branch share a group, so a new run replaces the old one.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event_name == 'push' && github.ref || github.event.pull_request.head.label || format('{0}:{1}', github.repository_owner, github.ref_name) }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 permissions:
   contents: read
@@ -23,10 +29,10 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  x86_64-unknown-linux-gnu:
-    name: x86_64-unknown-linux-gnu
+  lint:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # mise.toml is the pin for Rust, just, wasm-tools, wasmtime and (on Linux) mold.
@@ -40,6 +46,20 @@ jobs:
         run: mise exec -- cargo fmt --check
       - name: Clippy
         run: mise exec -- cargo clippy --all-targets --locked -- -D warnings
+
+  x86_64-unknown-linux-gnu:
+    name: x86_64-unknown-linux-gnu
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          version: "2026.11.14"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - name: Check the Rust version
+        run: mise exec -- rustc --version | grep -F "rustc 1.100.0"
       - name: Test
         run: mise exec -- cargo test --all-targets --locked
       - name: Smoke run (suites/cli.toml)
@@ -47,15 +67,14 @@ jobs:
       - name: Validate the four-engines suite
         run: mise exec -- cargo run --locked -- validate suites/four-engines.toml
 
-  # Starts only after Linux is green. The two jobs run in parallel; one failure does not
-  # cancel the other (no continue-on-error, no fail-fast).
+  # Starts only after Linux is green. The two jobs run in parallel; one failure cancels the other.
   after-linux:
     needs: [x86_64-unknown-linux-gnu]
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         include:
           - runner: macos-26
@@ -86,3 +105,13 @@ jobs:
       - name: Validate the four-engines suite
         shell: bash
         run: mise exec -- cargo run --locked -- validate suites/four-engines.toml
+
+  manual-result:
+    name: manual result
+    needs: [lint, x86_64-unknown-linux-gnu, after-linux]
+    if: always() && github.event_name == 'workflow_dispatch'
+    permissions:
+      statuses: write
+    uses: pyrlyn/ci/.github/workflows/ci-report.yml@6ef9d2e4bb1b1e1bcd3b33fad962d0de7e29d106
+    with:
+      needs: ${{ toJSON(needs) }}

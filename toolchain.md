@@ -38,6 +38,7 @@ mode with comments, and the maintained YAML crates add a dependency for no new c
 | --- | --- | --- |
 | `actions/checkout` v7.0.1 | Checks the repository out | https://github.com/actions/checkout |
 | `jdx/mise-action` v5.3.0 | Installs every tool pinned in `mise.toml`; later CI steps run under `mise exec` | https://github.com/jdx/mise-action |
+| `pyrlyn/ci` (pinned commit) | Starts CI from a `/ci` comment on a pull request and copies the result of a manual run to its commit | https://github.com/pyrlyn/ci |
 | `Swatinem/rust-cache` v2.9.2 | Caches `~/.cargo` and `target/` between runs | https://github.com/Swatinem/rust-cache |
 | `actions/upload-artifact` v7.0.2 | Uploads per-target release archives from the `release` workflow | https://github.com/actions/upload-artifact |
 | `actions/download-artifact` v8.0.2 | Collects those archives for the draft GitHub Release | https://github.com/actions/download-artifact |
