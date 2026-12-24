@@ -341,8 +341,10 @@ mise run package      # host release archive under dist/ (same names as a GitHub
 ```
 
 A test fails when a committed schema is stale. CI (`.github/workflows/ci.yml`) installs tools
-with mise and runs fmt, clippy, the tests and `zbmk run suites/cli.toml` on Linux x86_64 first;
-when that job is green, macOS arm64 and Windows x86_64 run in parallel. Crates and tools, each with its reason: [`toolchain.md`](toolchain.md).
+with mise and runs fmt and clippy, then the tests and `zbmk run suites/cli.toml` on Linux x86_64;
+when those jobs are green, macOS arm64 and Windows x86_64 run in parallel. A pull request starts it
+once, when it is opened or marked ready for review (not as a draft, not on later pushes); comment
+`/ci` or `run ci` on the pull request to run it for the last commit. Crates and tools, each with its reason: [`toolchain.md`](toolchain.md).
 What fills `target/` and what shrinks it, including the effect of dropping `jsonschema`:
 [`docs/TARGET_SIZE.md`](docs/TARGET_SIZE.md).
 
