@@ -12,15 +12,15 @@ tags:
 Tools are pinned in [`mise.toml`](../mise.toml). [`toolchain.md`](../toolchain.md) lists every
 program, crate and GitHub Action with the reason it is here.
 
-| Tool | Version | Needed for |
-| --- | --- | --- |
-| Rust (with rustfmt and clippy) | 1.100.0 | Building and testing zbmk. `Cargo.toml` sets edition 2024 and `rust-version = "1.100"`. |
-| just | 1.59.0 | The task runner ([`Justfile`](../Justfile)). `mise run` forwards to its recipes. |
-| mold | 3.0.0 | Linux only: a faster linker, turned on by `mise.toml` only where it is installed. |
-| wasm-tools | 1.263.0 | `just guests`. Not needed to build or test zbmk. |
-| wasmtime | 50.0.1 | Optional: a runtime for the example suites. |
+| Tool | Needed for |
+| --- | --- |
+| Rust (with rustfmt and clippy) | Building and testing zbmk. `Cargo.toml` sets the edition and the oldest supported Rust version. |
+| just | The task runner ([`Justfile`](../Justfile)). `mise run` forwards to its recipes. |
+| mold | Linux only: a faster linker, turned on by `mise.toml` only where it is installed. |
+| wasm-tools | `just guests`. Not needed to build or test zbmk. |
+| wasmtime | Optional: a runtime for the example suites. |
 
-`mise.toml` requires mise `2026.11.14` or newer.
+`mise.toml` also sets the oldest mise version that works (`min_version`).
 
 ```sh
 mise install
@@ -79,16 +79,19 @@ Two things fail the tests without a code change:
 ## CI
 
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs on pushes to `main`, on pull
-requests into `main` and on manual dispatch. The Linux x86_64 job is the gate; when it is green, macOS
-arm64 (`macos-26`) and Windows x86_64 (`windows-latest`) run in parallel. Each job installs
-the tools with mise and then runs:
+requests and on manual dispatch. A pull request starts it once, when it is opened, reopened or
+marked ready for review. A draft and a later push start nothing: comment `/ci` or `run ci` on
+the pull request to run it for the last commit
+([`ci-command.yml`](../.github/workflows/ci-command.yml); needs write access).
 
-1. `rustc --version`, checked against `1.100.0`.
-2. `cargo fmt --check`.
-3. `cargo clippy --all-targets --locked -- -D warnings`.
-4. `cargo test --all-targets --locked`.
-5. `mise run bench -- cli --out target/zbmk-smoke`.
-6. `cargo run --locked -- validate suites/four-engines.toml`.
+The jobs run in this order, and a failed job stops the ones after it:
+
+1. `lint` on Linux: `cargo fmt --check` and `cargo clippy --all-targets --locked -- -D warnings`.
+2. Linux x86_64: `cargo test --all-targets --locked`, then `mise run bench -- cli` as a smoke
+   run, then `zbmk validate suites/four-engines.toml`.
+3. macOS arm64 and Windows x86_64 in parallel: the checks of both steps above.
+
+Every job installs the tools with mise and first checks that `rustc` is the pinned version.
 
 [`.github/workflows/release.yml`](../.github/workflows/release.yml) is started manually and
 builds the release archives; [[release]] describes it.

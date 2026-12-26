@@ -86,7 +86,7 @@ Runs execute with the suite file's directory as their working directory, which i
 
 ## Measuring one process
 
-[`src/measure.rs`](../src/measure.rs) starts the child and blocks in `wait4(2)` on Unix, which
+[`src/measure.rs`](../src/measure.rs) starts the child and reaps it with `wait4(2)` on Unix, which
 returns the exit status, user and system CPU time and the OS-reported peak RSS in one call.
 The wall clock is therefore not rounded to a polling interval. A sampler thread reads the
 child's RSS every `sample_interval_ms` and enforces the timeout. A reader thread timestamps the
