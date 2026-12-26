@@ -347,6 +347,7 @@ once, when it is opened or marked ready for review (not as a draft, not on later
 `/ci` or `run ci` on the pull request to run it for the last commit. Crates and tools, each with its reason: [`toolchain.md`](toolchain.md).
 What fills `target/` and what shrinks it, including the effect of dropping `jsonschema`:
 [`docs/TARGET_SIZE.md`](docs/TARGET_SIZE.md).
+Architecture, module and build notes start at [`docs/Home.md`](docs/Home.md).
 
 ## Limitations (first version)
 

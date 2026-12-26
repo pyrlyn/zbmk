@@ -13,6 +13,9 @@ use crate::config::{
 };
 use crate::n2n::{N2N_DEFAULT_CONCURRENCY, N2N_DEFAULT_COUNT, N2N_DEFAULT_EXCHANGE_TIMEOUT_MS};
 
+/// Extension of the JSON suite format; any other supported extension is written as TOML.
+const JSON_EXTENSION: &str = "json";
+
 /// Reads one answer to a prompt.
 pub trait Prompter {
     fn ask(&mut self, prompt: &str, default: Option<&str>) -> Result<String, String>;
@@ -114,7 +117,8 @@ pub fn collect_suite(prompter: &mut dyn Prompter) -> Result<Suite, String> {
     })
 }
 
-/// Serializes `suite` as pretty TOML and writes it to `path`. Refuses to overwrite.
+/// Serializes `suite` in the format of `path`'s extension (pretty JSON for `.json`, pretty
+/// TOML otherwise) and writes it there. Refuses to overwrite.
 pub fn write_suite(suite: &Suite, path: &Path) -> Result<(), String> {
     if path.exists() {
         return Err(format!(
@@ -129,7 +133,13 @@ pub fn write_suite(suite: &Suite, path: &Path) -> Result<(), String> {
         std::fs::create_dir_all(parent)
             .map_err(|err| format!("cannot create {}: {err}", parent.display()))?;
     }
-    let text = toml::to_string_pretty(suite).map_err(|err| format!("serialize suite: {err}"))?;
+    let text = if path.extension().is_some_and(|ext| ext == JSON_EXTENSION) {
+        serde_json::to_string_pretty(suite)
+            .map(|text| text + "\n")
+            .map_err(|err| format!("serialize suite: {err}"))?
+    } else {
+        toml::to_string_pretty(suite).map_err(|err| format!("serialize suite: {err}"))?
+    };
     // Confirm the file we would write still parses as a suite.
     crate::config::parse(path, &text)
         .map_err(|err| format!("written suite would be invalid: {err}"))?;
@@ -529,6 +539,18 @@ mod tests {
         assert_eq!(loaded.suite.benchmarks[0].kind, BenchmarkKind::N2n);
         let err = write_suite(&suite, &path).unwrap_err();
         assert!(err.contains("refusing to overwrite"), "{err}");
+    }
+
+    #[test]
+    fn json_path_gets_a_json_suite() {
+        let suite = collect_suite(&mut scripted_n2n()).unwrap();
+        let dir = out_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("demo.json");
+        let _ = std::fs::remove_file(&path);
+        write_suite(&suite, &path).unwrap();
+        let loaded = crate::config::load(&path).unwrap();
+        assert_eq!(loaded.suite, suite);
     }
 
     #[test]

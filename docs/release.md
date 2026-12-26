@@ -1,3 +1,10 @@
+---
+title: "Releasing zbmk"
+tags:
+  - zbmk
+  - guide
+---
+
 # Releasing zbmk
 
 The version has one source: `version` in [`Cargo.toml`](../Cargo.toml). The first

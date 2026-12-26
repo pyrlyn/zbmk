@@ -3,3 +3,6 @@
 .zbmk-precompile/
 # Host and CI release archives (`just package`).
 /dist
+# Obsidian: the vault settings in .obsidian/app.json are tracked; per-user state is not.
+.obsidian/workspace*.json
+.obsidian/cache
