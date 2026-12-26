@@ -3,9 +3,9 @@
 //! checks replies. An optional peer process can be started alongside the node.
 
 use std::io::{Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -159,37 +159,9 @@ fn worker(
 ) -> Result<(), String> {
     let mut local = ExchangeAccum::default();
     let timeout = Duration::from_millis(settings.exchange_timeout_ms);
-    match target {
-        ClientTarget::Tcp(addr) => {
-            let mut stream = TcpStream::connect_timeout(addr, timeout)
-                .map_err(|err| format!("n2n connect {addr}: {err}"))?;
-            let _ = stream.set_nodelay(true);
-            let _ = stream.set_read_timeout(Some(timeout));
-            let _ = stream.set_write_timeout(Some(timeout));
-            play_script(settings, &mut stream, timeout, &mut local);
-            let _ = stream.shutdown(Shutdown::Both);
-        }
-        ClientTarget::Stdio { cmd, cwd } => {
-            let mut node = spawn_process(cmd, cwd, Stdio::piped(), Stdio::piped())?;
-            let child = &mut node.0;
-            let mut stdin = child
-                .stdin
-                .take()
-                .ok_or_else(|| "n2n stdio node has no stdin".to_owned())?;
-            let stdout = child
-                .stdout
-                .take()
-                .ok_or_else(|| "n2n stdio node has no stdout".to_owned())?;
-            #[cfg(unix)]
-            set_nonblocking(&stdout)?;
-            let mut session = StdioSession {
-                stdin: &mut stdin,
-                stdout: PollingStdout { inner: stdout },
-            };
-            play_script(settings, &mut session, timeout, &mut local);
-            drop(stdin);
-        }
-    }
+    play_script(settings, timeout, &mut local, || {
+        open_session(target, timeout)
+    })?;
     if let Ok(mut acc) = acc.lock() {
         acc.ok += local.ok;
         acc.mismatch += local.mismatch;
@@ -200,15 +172,45 @@ fn worker(
     Ok(())
 }
 
+/// Connects to the TCP node, or starts a stdio node process. Dropping the session closes the
+/// connection or stops the process.
+fn open_session(target: &ClientTarget, timeout: Duration) -> Result<Box<dyn Session>, String> {
+    match target {
+        ClientTarget::Tcp(addr) => {
+            let stream = TcpStream::connect_timeout(addr, timeout)
+                .map_err(|err| format!("n2n connect {addr}: {err}"))?;
+            let _ = stream.set_nodelay(true);
+            let _ = stream.set_read_timeout(Some(timeout));
+            let _ = stream.set_write_timeout(Some(timeout));
+            Ok(Box::new(stream))
+        }
+        ClientTarget::Stdio { cmd, cwd } => {
+            let mut node = spawn_process(cmd, cwd, Stdio::piped(), Stdio::piped())?;
+            let stdin = node
+                .0
+                .stdin
+                .take()
+                .ok_or_else(|| "n2n stdio node has no stdin".to_owned())?;
+            let stdout = node
+                .0
+                .stdout
+                .take()
+                .ok_or_else(|| "n2n stdio node has no stdout".to_owned())?;
+            #[cfg(unix)]
+            set_nonblocking(&stdout)?;
+            Ok(Box::new(StdioSession {
+                stdin,
+                stdout: PollingStdout { inner: stdout },
+                _node: node,
+            }))
+        }
+    }
+}
+
 trait Session {
-    /// `late` counts earlier exchanges of this session that timed out and whose replies may
-    /// still arrive; that many lines are skipped before a line counts as this reply.
-    fn send_and_recv(
-        &mut self,
-        send: &[u8],
-        timeout: Duration,
-        late: &mut u64,
-    ) -> Result<Vec<u8>, ExchangeErr>;
+    fn send(&mut self, payload: &[u8]) -> Result<(), ExchangeErr>;
+    /// Reads one reply line, waiting at most `timeout`.
+    fn recv(&mut self, timeout: Duration) -> Result<Vec<u8>, ExchangeErr>;
 }
 
 enum ExchangeErr {
@@ -216,9 +218,11 @@ enum ExchangeErr {
     Failed(String),
 }
 
-struct StdioSession<'a> {
-    stdin: &'a mut dyn Write,
+struct StdioSession {
+    stdin: ChildStdin,
     stdout: PollingStdout,
+    /// Declared last: the pipes close before the process is killed and reaped.
+    _node: NodeProcess,
 }
 
 /// Reads a child pipe, returning `WouldBlock` when no data is ready so the n2n
@@ -263,48 +267,35 @@ impl Read for PollingStdout {
 }
 
 impl Session for TcpStream {
-    fn send_and_recv(
-        &mut self,
-        send: &[u8],
-        timeout: Duration,
-        late: &mut u64,
-    ) -> Result<Vec<u8>, ExchangeErr> {
+    fn send(&mut self, payload: &[u8]) -> Result<(), ExchangeErr> {
+        self.write_all(payload)
+            .and_then(|()| self.flush())
+            .map_err(|err| ExchangeErr::Failed(err.to_string()))
+    }
+
+    fn recv(&mut self, timeout: Duration) -> Result<Vec<u8>, ExchangeErr> {
         self.set_read_timeout(Some(timeout))
             .map_err(|err| ExchangeErr::Failed(err.to_string()))?;
-        self.write_all(send)
-            .map_err(|err| ExchangeErr::Failed(err.to_string()))?;
-        self.flush()
-            .map_err(|err| ExchangeErr::Failed(err.to_string()))?;
-        read_reply(self, timeout, late)
+        read_reply(self, timeout)
     }
 }
 
-impl Session for StdioSession<'_> {
-    fn send_and_recv(
-        &mut self,
-        send: &[u8],
-        timeout: Duration,
-        late: &mut u64,
-    ) -> Result<Vec<u8>, ExchangeErr> {
+impl Session for StdioSession {
+    fn send(&mut self, payload: &[u8]) -> Result<(), ExchangeErr> {
         self.stdin
-            .write_all(send)
-            .map_err(|err| ExchangeErr::Failed(err.to_string()))?;
-        self.stdin
-            .flush()
-            .map_err(|err| ExchangeErr::Failed(err.to_string()))?;
-        read_reply(&mut self.stdout, timeout, late)
+            .write_all(payload)
+            .and_then(|()| self.stdin.flush())
+            .map_err(|err| ExchangeErr::Failed(err.to_string()))
+    }
+
+    fn recv(&mut self, timeout: Duration) -> Result<Vec<u8>, ExchangeErr> {
+        read_reply(&mut self.stdout, timeout)
     }
 }
 
-fn read_reply<R: Read>(
-    reader: &mut R,
-    timeout: Duration,
-    late: &mut u64,
-) -> Result<Vec<u8>, ExchangeErr> {
+fn read_reply<R: Read>(reader: &mut R, timeout: Duration) -> Result<Vec<u8>, ExchangeErr> {
     // Line-oriented: read until '\n' or EOF. The socket/pipe already has a read timeout
     // where we could set one (TCP). For stdio we poll with a deadline.
-    // A reply that missed its own deadline is still in the stream: the first `late` lines
-    // answer earlier messages and are dropped, so they are not timed as this reply.
     let deadline = Instant::now() + timeout;
     let mut buf = Vec::new();
     let mut byte = [0u8; 1];
@@ -314,7 +305,7 @@ fn read_reply<R: Read>(
         }
         match reader.read(&mut byte) {
             Ok(0) => {
-                if buf.is_empty() || *late > 0 {
+                if buf.is_empty() {
                     return Err(ExchangeErr::Failed("peer closed the connection".to_owned()));
                 }
                 return Ok(buf);
@@ -322,12 +313,7 @@ fn read_reply<R: Read>(
             Ok(_) => {
                 buf.push(byte[0]);
                 if byte[0] == b'\n' {
-                    if *late == 0 {
-                        return Ok(buf);
-                    }
-                    *late -= 1;
-                    buf.clear();
-                    continue;
+                    return Ok(buf);
                 }
                 if buf.len() > 1024 * 1024 {
                     return Err(ExchangeErr::Failed(
@@ -346,17 +332,43 @@ fn read_reply<R: Read>(
     }
 }
 
+/// Plays the message list `count` times. Only a failure to open the first session is an error;
+/// later failures are counted per exchange.
+///
+/// A reply that missed its deadline may still arrive, or may never come. Before the next
+/// exchange zbmk waits up to `timeout` more for it and drops it. If it does not come, the
+/// session is replaced, so neither case changes the result of a later exchange. The extra wait
+/// keeps a node that only starts slowly from being restarted before it can answer.
 fn play_script(
     settings: &N2nSettings,
-    session: &mut dyn Session,
     timeout: Duration,
     local: &mut ExchangeAccum,
-) {
-    let mut late = 0;
+    open: impl Fn() -> Result<Box<dyn Session>, String>,
+) -> Result<(), String> {
+    let mut session = Some(open()?);
+    let mut reply_overdue = false;
     for _ in 0..settings.count {
         for message in &settings.messages {
+            if std::mem::take(&mut reply_overdue)
+                && session
+                    .as_mut()
+                    .is_some_and(|stale| stale.recv(timeout).is_err())
+            {
+                // Close the old session first: a node may serve one connection at a time.
+                session = None;
+            }
+            if session.is_none() {
+                session = open().ok();
+            }
+            let Some(current) = session.as_mut() else {
+                local.failed += 1;
+                continue;
+            };
             let start = Instant::now();
-            match session.send_and_recv(message.send.as_bytes(), timeout, &mut late) {
+            let reply = current
+                .send(message.send.as_bytes())
+                .and_then(|()| current.recv(timeout));
+            match reply {
                 Ok(reply) => {
                     let elapsed = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
                     if reply_matches(message, &reply) {
@@ -368,12 +380,13 @@ fn play_script(
                 }
                 Err(ExchangeErr::Timeout) => {
                     local.timeout += 1;
-                    late += 1;
+                    reply_overdue = true;
                 }
                 Err(ExchangeErr::Failed(_reason)) => local.failed += 1,
             }
         }
     }
+    Ok(())
 }
 
 fn reply_matches(message: &N2nMessage, reply: &[u8]) -> bool {
@@ -650,6 +663,55 @@ mod tests {
         assert_eq!(result.ok, 0, "{result:?}");
         assert_eq!(result.timeout, 5, "{result:?}");
         assert!(result.exchange_ns.is_none(), "{result:?}");
+    }
+
+    /// `ping`, `lost`, `ping`, played twice against a node that never answers `lost`.
+    fn assert_only_the_lost_reply_times_out(mut settings: N2nSettings) {
+        settings.messages = ["ping\n", "lost\n", "ping\n"]
+            .map(|line| N2nMessage {
+                send: line.to_owned(),
+                expect: line.to_owned(),
+                match_mode: N2nMatch::Exact,
+            })
+            .to_vec();
+        settings.count = 2;
+        let result = run(&settings, Path::new(".")).unwrap();
+        assert_eq!(result.ok, 4, "{result:?}");
+        assert_eq!(result.timeout, 2, "{result:?}");
+        assert_eq!(result.mismatch + result.failed, 0, "{result:?}");
+    }
+
+    #[test]
+    fn a_lost_reply_does_not_fail_later_stdio_exchanges() {
+        let bin = compile_echo_node();
+        assert_only_the_lost_reply_times_out(settings_stdio(&bin, &["--ignore", "lost"]));
+    }
+
+    #[test]
+    fn a_lost_reply_does_not_fail_later_tcp_exchanges() {
+        let bin = compile_echo_node();
+        let mut settings = settings_stdio(&bin, &[]);
+        settings.transport = N2nTransport::Tcp;
+        settings.command = [
+            &bin.display().to_string(),
+            "--listen",
+            "{addr}",
+            "--ignore",
+            "lost",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        assert_only_the_lost_reply_times_out(settings);
+    }
+
+    #[test]
+    fn a_node_that_only_starts_slowly_answers_later_exchanges() {
+        // The first reply is late but does come, so the node process is kept.
+        let bin = compile_echo_node();
+        let settings = settings_stdio(&bin, &["--start-delay-ms", "1500"]);
+        let result = run(&settings, Path::new(".")).unwrap();
+        assert_eq!(result.timeout, 1, "{result:?}");
+        assert_eq!(result.ok, 2, "{result:?}");
     }
 
     #[test]

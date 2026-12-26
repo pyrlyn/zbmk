@@ -137,6 +137,8 @@ extra crates. See [[HTTP_LOAD]].
 the peer by default and an optional peer process on TCP. No extra crates. See [[N2N]].
 
 - Entry point: `run(&N2nSettings, cwd) -> N2nResult`.
+- After a timeout a late reply is dropped; if none comes, the connection or the node process is
+  replaced, so one lost reply does not fail the exchanges after it.
 - Defaults: `count` 1, `concurrency` 1, a 1000 ms exchange timeout and a 10 000 ms ready
   timeout.
 - Depends on `config`, `report`, `stats`, `adapter`, `load` and `win`.

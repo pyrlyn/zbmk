@@ -1,7 +1,8 @@
 //! Tiny line-oriented echo node for zbmk `n2n` tests. No extra crates.
 //!
 //! Transports: `--stdio`, `--listen HOST:PORT`, or `--connect HOST:PORT`.
-//! Optional: `--delay-ms N`, `--crash-after N`, `--mismatch`.
+//! Optional: `--delay-ms N` before each reply, `--start-delay-ms N` once at the start,
+//! `--ignore TEXT` (never answer that line), `--crash-after N`, `--mismatch`, `--verbose`.
 
 use std::env;
 use std::io::{BufRead, BufReader, Write};
@@ -15,6 +16,8 @@ struct Options {
     connect: Option<String>,
     stdio: bool,
     delay: Duration,
+    start_delay: Duration,
+    ignore: Option<String>,
     crash_after: Option<u64>,
     mismatch: bool,
     verbose: bool,
@@ -26,6 +29,8 @@ fn parse_args() -> Options {
         connect: None,
         stdio: false,
         delay: Duration::from_millis(0),
+        start_delay: Duration::from_millis(0),
+        ignore: None,
         crash_after: None,
         mismatch: false,
         verbose: false,
@@ -50,6 +55,17 @@ fn parse_args() -> Options {
                     .expect("delay-ms");
                 opts.delay = Duration::from_millis(ms);
             }
+            "--start-delay-ms" => {
+                let ms: u64 = args
+                    .next()
+                    .expect("--start-delay-ms needs a number")
+                    .parse()
+                    .expect("start-delay-ms");
+                opts.start_delay = Duration::from_millis(ms);
+            }
+            "--ignore" => {
+                opts.ignore = Some(args.next().expect("--ignore needs a line"));
+            }
             "--crash-after" => {
                 opts.crash_after = Some(
                     args.next()
@@ -66,6 +82,7 @@ fn parse_args() -> Options {
 
 fn main() {
     let opts = parse_args();
+    thread::sleep(opts.start_delay);
     if opts.verbose {
         const LOG_BYTES: usize = 2 * 1024 * 1024;
         std::io::stderr().write_all(&vec![b'x'; LOG_BYTES]).unwrap();
@@ -73,12 +90,7 @@ fn main() {
     if opts.stdio {
         let stdin = std::io::stdin();
         let stdout = std::io::stdout();
-        serve(
-            BufReader::new(stdin.lock()),
-            stdout.lock(),
-            &opts,
-            &mut 0,
-        );
+        serve(BufReader::new(stdin.lock()), stdout.lock(), &opts, &mut 0);
         return;
     }
     if let Some(addr) = opts.listen.clone() {
@@ -118,6 +130,9 @@ fn serve<R: BufRead, W: Write>(mut reader: R, mut writer: W, opts: &Options, see
             && *seen > limit
         {
             process::exit(2);
+        }
+        if opts.ignore.as_deref() == Some(line.trim_end()) {
+            continue;
         }
         if !opts.delay.is_zero() {
             thread::sleep(opts.delay);

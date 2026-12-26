@@ -32,7 +32,7 @@ Per case the report records:
 | `exchanges` | `ok + mismatch + timeout + failed` |
 | `ok` | replies that matched `expect` |
 | `mismatch` | a complete reply that did not match |
-| `timeout` | no complete reply within `exchange_timeout_ms`. A reply that arrives after its deadline is dropped when it comes: it is not taken as the reply to a later message |
+| `timeout` | no complete reply within `exchange_timeout_ms`. It never changes the result of a later message; see [After a timeout](#after-a-timeout) |
 | `failed` | connect, I/O or crash errors that are not a clean timeout or mismatch |
 | `correctness_ratio` | `ok / exchanges` (0 when nothing ran) |
 | `exchange_ns` | round-trip time from send to a complete matching reply, over `ok` exchanges only. Lower is better. The summary includes min, max, mean, sample stddev, p50, p95 and p99. `null` when no exchange succeeded. |
@@ -66,6 +66,21 @@ Replies are read until a newline (or EOF after some bytes). `match = "exact"`
 compares the whole reply, including the newline if you put it in `expect`.
 `match = "line"` (default is `exact`) ignores a trailing CR/LF. Invalid UTF-8
 counts as a mismatch, even when the expected line is empty.
+
+### After a timeout
+
+The missing reply may still arrive, or may never come. Before the next message zbmk waits up
+to `exchange_timeout_ms` more, outside the measured time, and then goes on in one of two ways:
+
+- The late reply arrives: zbmk drops it and keeps the session.
+- It does not arrive: zbmk replaces the session, with a new connection for TCP or a new node
+  process for stdio. State that the node kept for the old session is lost, and a TCP node has
+  to accept another connection. If the new session cannot be opened, the message counts as
+  `failed` and zbmk tries again with the next one.
+
+The first exchange of a stdio process includes the time the process needs to start. If a node
+needs longer than twice `exchange_timeout_ms` for that, every exchange times out: raise the
+timeout.
 
 ## Suite shape
 
@@ -102,9 +117,9 @@ is an error, as is `kind = "n2n"` without the table, an empty `messages`
 list, or `count` / `concurrency` of 0.
 
 The committed example is [`suites/n2n.toml`](../suites/n2n.toml). The unit
-tests compile `tests/fixtures/echo_node.rs` (a std-only line echo with
-`--delay-ms`, `--crash-after` and `--mismatch`) and cover stdio, TCP,
-mismatch, timeout, a late reply, a peer crash, and a known-delay RTT.
+tests compile `tests/fixtures/echo_node.rs` (a std-only line echo; its header
+lists the options) and cover stdio, TCP, mismatch, timeout, a late reply, a
+lost reply, a slow start, a peer crash, and a known-delay RTT.
 
 ## HTML and text reports
 
