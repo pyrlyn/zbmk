@@ -33,6 +33,11 @@ const MAXRSS_UNIT_BYTES: u64 = 1;
 const GRACEFUL_STOP: Duration = Duration::from_secs(2);
 /// Poll interval while waiting for a graceful stop.
 const STOP_POLL: Duration = Duration::from_millis(20);
+/// How long output readers may wait for end-of-file after the measured process exited.
+/// Descendants that outlive it and keep stdout or stderr open are stopped.
+const OUTPUT_DRAIN_GRACE: Duration = Duration::from_millis(100);
+/// Poll interval while waiting for the output readers to reach end-of-file.
+const OUTPUT_DRAIN_POLL: Duration = Duration::from_millis(2);
 
 /// Limits of one run.
 #[derive(Debug, Clone, Copy)]
@@ -104,9 +109,24 @@ struct Session {
     child: Child,
     #[cfg(windows)]
     job: Arc<crate::win::Job>,
+    /// Unix: set once the child has been reaped; afterwards its pid may be reused, so the
+    /// process group must no longer be signalled.
+    #[cfg(unix)]
+    reaped: bool,
 }
 
 impl Session {
+    /// Stops descendants that still hold the output pipes, unless the child was already
+    /// reaped and its process group id could belong to another process. On Windows the job
+    /// handle stays valid after the child exits.
+    fn stop_leftover_descendants(&self) {
+        #[cfg(unix)]
+        if self.reaped {
+            return;
+        }
+        self.kill_handle().terminate();
+    }
+
     fn kill_handle(&self) -> KillHandle {
         KillHandle {
             #[cfg(unix)]
@@ -155,8 +175,8 @@ impl KillHandle {
 pub fn run(program: &Path, args: &[String], cwd: &Path, limits: Limits) -> Result<Measurement> {
     let start = Instant::now();
     let mut session = spawn_session(program, args, cwd, Stdio::null())?;
-    let stdout = spawn_reader(session.child.stdout.take(), start);
-    let stderr = spawn_reader(session.child.stderr.take(), start);
+    let mut stdout = spawn_reader(session.child.stdout.take(), start);
+    let mut stderr = spawn_reader(session.child.stderr.take(), start);
     let finished = Arc::new(AtomicBool::new(false));
     let timed_out = Arc::new(AtomicBool::new(false));
     let sampler = spawn_sampler(
@@ -168,13 +188,20 @@ pub fn run(program: &Path, args: &[String], cwd: &Path, limits: Limits) -> Resul
         Arc::clone(&timed_out),
     );
 
-    let waited = wait_session(&mut session);
+    // Wait for the exit without reaping, so the pid (and the process group it leads) cannot
+    // be reused while descendants that inherited the pipes may still have to be stopped.
+    let exited = wait_for_exit(&mut session);
     let wall = start.elapsed();
     finished.store(true, Ordering::SeqCst);
     sampler.thread().unpark();
     let rss_samples = sampler.join().unwrap_or_default();
-    let stdout = stdout.join().unwrap_or_default();
-    let stderr = stderr.join().unwrap_or_default();
+    drain_output(&session, &mut [Some(&mut stdout), Some(&mut stderr)]);
+    let waited = match exited {
+        Ok(()) => wait_session(&mut session),
+        Err(source) => Err(source),
+    };
+    let stdout = stdout.finish();
+    let stderr = stderr.finish();
     let ttfb_ns = stdout.first_byte_ns;
     let stdout = stdout.text;
     let stderr = stderr.text;
@@ -247,6 +274,7 @@ fn spawn_session(program: &Path, args: &[String], cwd: &Path, stdin: Stdio) -> R
             pid,
             unix_pid,
             child,
+            reaped: false,
         })
     }
 }
@@ -254,7 +282,9 @@ fn spawn_session(program: &Path, args: &[String], cwd: &Path, stdin: Stdio) -> R
 fn wait_session(session: &mut Session) -> std::io::Result<WaitResult> {
     #[cfg(unix)]
     {
-        let (status, usage) = wait4(session.unix_pid)?;
+        let result = wait4(session.unix_pid);
+        session.reaped |= result.is_ok();
+        let (status, usage) = result?;
         let (exit_code, signal) = decode_status(status);
         Ok(WaitResult {
             exit_code,
@@ -281,7 +311,9 @@ fn wait_session(session: &mut Session) -> std::io::Result<WaitResult> {
 fn try_wait_session(session: &mut Session) -> std::io::Result<Option<WaitResult>> {
     #[cfg(unix)]
     {
-        match wait4_nonblocking(session.unix_pid)? {
+        let polled = wait4_nonblocking(session.unix_pid)?;
+        session.reaped |= polled.is_some();
+        match polled {
             Some((status, usage)) => {
                 let (exit_code, signal) = decode_status(status);
                 Ok(Some(WaitResult {
@@ -311,6 +343,90 @@ fn try_wait_session(session: &mut Session) -> std::io::Result<Option<WaitResult>
             None => Ok(None),
         }
     }
+}
+
+/// Output reader thread plus a flag it sets when it has reached end-of-file.
+struct OutputReader {
+    handle: Option<JoinHandle<CapturedOutput>>,
+    done: Arc<AtomicBool>,
+    shared: Arc<Mutex<SharedCapture>>,
+}
+
+impl OutputReader {
+    fn is_done(&self) -> bool {
+        self.done.load(Ordering::SeqCst)
+    }
+
+    /// The captured output. A reader still blocked on a pipe that another process holds
+    /// open is left detached, and the bytes read so far are returned.
+    fn finish(&mut self) -> CapturedOutput {
+        if let Some(handle) = self.handle.take()
+            && self.is_done()
+        {
+            return handle.join().unwrap_or_default();
+        }
+        self.shared
+            .lock()
+            .map(|guard| CapturedOutput {
+                text: String::from_utf8_lossy(&guard.bytes).into_owned(),
+                first_byte_ns: guard.first_byte_ns,
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// Waits until the child exits, leaving it unreaped on Unix so its pid stays reserved.
+fn wait_for_exit(session: &mut Session) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        loop {
+            // SAFETY: an all-zero `siginfo_t` is a valid value of this plain C struct.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            // SAFETY: the pid is our own unreaped child; `info` is valid for writes.
+            let ret = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    session.unix_pid as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            };
+            if ret == 0 {
+                return Ok(());
+            }
+            let err = std::io::Error::last_os_error();
+            if err.kind() != std::io::ErrorKind::Interrupted {
+                return Err(err);
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        // The job handle stays valid after the child exits, so reaping here is harmless.
+        session.child.wait().map(|_| ())
+    }
+}
+
+/// Waits for the output readers after the child exited. A descendant that outlived the
+/// child and kept a pipe open would otherwise block the readers forever, ignoring the
+/// timeout; after a short grace the process tree is stopped so the pipes close.
+fn drain_output(session: &Session, readers: &mut [Option<&mut OutputReader>]) {
+    let all_done = |readers: &[Option<&mut OutputReader>]| {
+        readers
+            .iter()
+            .all(|reader| reader.as_ref().is_none_or(|reader| reader.is_done()))
+    };
+    let wait_until = |readers: &[Option<&mut OutputReader>], deadline: Instant| {
+        while !all_done(readers) && Instant::now() < deadline {
+            std::thread::sleep(OUTPUT_DRAIN_POLL);
+        }
+        all_done(readers)
+    };
+    if wait_until(readers, Instant::now() + OUTPUT_DRAIN_GRACE) {
+        return;
+    }
+    session.stop_leftover_descendants();
+    let _ = wait_until(readers, Instant::now() + OUTPUT_DRAIN_GRACE);
 }
 
 /// Blocks until `pid` exits and returns its raw status and resource usage.
@@ -370,7 +486,13 @@ fn timeval_ns(tv: libc::timeval) -> u64 {
     secs * NANOS_PER_SEC + micros * NANOS_PER_MICRO
 }
 
-/// Captured pipe output, plus the time of the first byte when any arrived.
+/// Bytes read so far by an output reader, shared so a detached reader keeps its output.
+#[derive(Debug, Default)]
+struct SharedCapture {
+    bytes: Vec<u8>,
+    first_byte_ns: Option<u64>,
+}
+
 #[derive(Debug, Clone, Default)]
 struct CapturedOutput {
     text: String,
@@ -378,11 +500,12 @@ struct CapturedOutput {
     first_byte_ns: Option<u64>,
 }
 
-fn spawn_reader<R: Read + Send + 'static>(
-    source: Option<R>,
-    start: Instant,
-) -> JoinHandle<CapturedOutput> {
-    std::thread::spawn(move || {
+fn spawn_reader<R: Read + Send + 'static>(source: Option<R>, start: Instant) -> OutputReader {
+    let done = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&done);
+    let shared = Arc::new(Mutex::new(SharedCapture::default()));
+    let sink = Arc::clone(&shared);
+    let handle = std::thread::spawn(move || {
         let mut bytes = Vec::new();
         let mut first_byte_ns = None;
         if let Some(mut source) = source {
@@ -397,16 +520,27 @@ fn spawn_reader<R: Read + Send + 'static>(
                                 Some(u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX));
                         }
                         bytes.extend_from_slice(&chunk[..n]);
+                        if let Ok(mut guard) = sink.lock() {
+                            guard.bytes.extend_from_slice(&chunk[..n]);
+                            guard.first_byte_ns = first_byte_ns;
+                        }
                     }
                     Err(_) => break,
                 }
             }
         }
-        CapturedOutput {
+        let captured = CapturedOutput {
             text: String::from_utf8_lossy(&bytes).into_owned(),
             first_byte_ns,
-        }
-    })
+        };
+        flag.store(true, Ordering::SeqCst);
+        captured
+    });
+    OutputReader {
+        handle: Some(handle),
+        done,
+        shared,
+    }
 }
 
 /// Wake for the deadline even when RSS samples are far apart. The waiter also
@@ -461,8 +595,8 @@ pub struct RunningChild {
     max_rss: Arc<AtomicU64>,
     samples: Arc<Mutex<Vec<u64>>>,
     sampler: Option<JoinHandle<()>>,
-    stdout: Option<JoinHandle<CapturedOutput>>,
-    stderr: Option<JoinHandle<CapturedOutput>>,
+    stdout: Option<OutputReader>,
+    stderr: Option<OutputReader>,
 }
 
 /// Resource use of a [`RunningChild`] after it has been stopped.
@@ -580,15 +714,19 @@ impl RunningChild {
             sampler.thread().unpark();
             let _ = sampler.join();
         }
+        drain_output(
+            &self.session,
+            &mut [self.stdout.as_mut(), self.stderr.as_mut()],
+        );
         let stdout = self
             .stdout
-            .take()
-            .and_then(|handle| handle.join().ok())
+            .as_mut()
+            .map(OutputReader::finish)
             .unwrap_or_default();
         let stderr = self
             .stderr
-            .take()
-            .and_then(|handle| handle.join().ok())
+            .as_mut()
+            .map(OutputReader::finish)
             .unwrap_or_default();
         let ttfb_ns = stdout.first_byte_ns;
         let stdout = stdout.text;
@@ -829,5 +967,38 @@ mod tests {
     fn captured_output_normalises_crlf_from_the_child() {
         let m = sh("printf 'a\\r\\nb\\n'", TEST_TIMEOUT);
         assert_eq!(lines(&m.stdout), "a\nb\n");
+    }
+
+    /// Upper bound for a run whose background descendant keeps the output pipes open.
+    #[cfg(unix)]
+    const LEFTOVER_DESCENDANT_BOUND: Duration = Duration::from_secs(5);
+
+    #[cfg(unix)]
+    #[test]
+    fn background_descendant_holding_stdout_does_not_block_the_run() {
+        let started = Instant::now();
+        let m = sh("sleep 20 & echo done", TEST_TIMEOUT);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < LEFTOVER_DESCENDANT_BOUND,
+            "run took {elapsed:?} waiting for a background descendant"
+        );
+        assert_eq!(lines(&m.stdout), "done\n");
+        assert_eq!(m.exit_code, Some(0));
+        assert!(!m.timed_out);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn background_descendant_holding_stderr_does_not_block_the_run() {
+        let started = Instant::now();
+        let m = sh("sleep 20 >&2 & echo err >&2", TEST_TIMEOUT);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < LEFTOVER_DESCENDANT_BOUND,
+            "run took {elapsed:?} waiting for a background descendant"
+        );
+        assert_eq!(lines(&m.stderr), "err\n");
+        assert_eq!(m.exit_code, Some(0));
     }
 }
