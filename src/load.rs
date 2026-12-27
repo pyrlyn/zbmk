@@ -37,6 +37,9 @@ const MAX_BODY_BYTES: usize = 1024 * 1024;
 const NO_CONTENT: u16 = 204;
 const NOT_MODIFIED: u16 = 304;
 const INFORMATIONAL: std::ops::Range<u16> = 100..200;
+const SWITCHING_PROTOCOLS: u16 = 101;
+/// Interim (1xx) responses accepted before the final response of one request.
+const MAX_INTERIM_RESPONSES: usize = 16;
 
 /// What one measured concurrency level should do.
 #[derive(Debug, Clone)]
@@ -303,18 +306,34 @@ fn one_request(
 
 fn read_response<R: Read>(stream: &mut R) -> Result<(u16, String, bool), String> {
     let mut buffer = Vec::new();
-    let header_end = loop {
-        if let Some(pos) = find_subsequence(&buffer, HEADER_END) {
-            break pos;
+    let mut interim = 0;
+    let (header_end, status) = loop {
+        let header_end = loop {
+            if let Some(pos) = find_subsequence(&buffer, HEADER_END) {
+                break pos;
+            }
+            if buffer.len() > MAX_HEADER_BYTES {
+                return Err("HTTP headers larger than the limit".to_owned());
+            }
+            ensure_more(stream, &mut buffer, "headers")?;
+        };
+        let header_text = std::str::from_utf8(&buffer[..header_end])
+            .map_err(|_| "HTTP headers are not UTF-8".to_owned())?;
+        let status = parse_status(header_text)?;
+        // RFC 9110 15.2: interim 1xx responses (100 Continue, 103 Early Hints, ...) come
+        // before the final response on the same connection. Skip them; 101 ends HTTP/1.1.
+        if INFORMATIONAL.contains(&status) && status != SWITCHING_PROTOCOLS {
+            interim += 1;
+            if interim > MAX_INTERIM_RESPONSES {
+                return Err("too many interim HTTP responses".to_owned());
+            }
+            buffer.drain(..header_end + HEADER_END.len());
+            continue;
         }
-        if buffer.len() > MAX_HEADER_BYTES {
-            return Err("HTTP headers larger than the limit".to_owned());
-        }
-        ensure_more(stream, &mut buffer, "headers")?;
+        break (header_end, status);
     };
     let header_text = std::str::from_utf8(&buffer[..header_end])
         .map_err(|_| "HTTP headers are not UTF-8".to_owned())?;
-    let status = parse_status(header_text)?;
     let close = header_text.lines().any(|line| {
         line.split_once(':').is_some_and(|(name, value)| {
             name.eq_ignore_ascii_case("connection")
@@ -664,6 +683,28 @@ mod tests {
         };
         assert!(read_response(&mut stream).unwrap().1.is_empty());
         assert_eq!(stream.index, 1);
+    }
+
+    #[test]
+    fn interim_responses_are_skipped_before_the_final_one() {
+        let mut stream = SplitRead {
+            parts: vec![
+                b"HTTP/1.1 103 Early Hints\r\nLink: </a.css>; rel=preload\r\n\r\nHTTP/1.1 100 Continue\r\n\r\n"
+                    .to_vec(),
+                b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello".to_vec(),
+                b"next".to_vec(),
+            ],
+            index: 0,
+        };
+        let (status, body, close) = read_response(&mut stream).unwrap();
+        assert_eq!((status, body.as_str(), close), (200, "hello", false));
+        assert_eq!(stream.index, 2);
+    }
+
+    #[test]
+    fn endless_interim_responses_are_an_error() {
+        let raw = b"HTTP/1.1 103 Early Hints\r\n\r\n".repeat(MAX_INTERIM_RESPONSES + 1);
+        assert!(read_response(&mut std::io::Cursor::new(raw)).is_err());
     }
 
     #[test]
