@@ -1,4 +1,4 @@
-min_version = "2026.11.14"
+min_version = "2026.12.15"
 
 [tools]
 rust = { version = "1.100.0", components = "rustfmt,clippy" } # the single source of the Rust pin; CI reads it
