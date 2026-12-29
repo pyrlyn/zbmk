@@ -61,7 +61,7 @@ zbmk validate suites/cli.toml   # from a clone; or any suite file
 ## Quick start
 
 ```sh
-mise install            # pins from mise.toml: Rust 1.100.0, just, wasm-tools, wasmtime; mold on Linux
+mise install            # pins from mise.toml: Rust 1.100.1, just, wasm-tools, wasmtime; mold on Linux
 mise exec -- cargo build
 target/debug/zbmk run suites/cli.toml                 # needs /bin/sh; on Windows, Git bash (or another sh) on PATH
 target/debug/zbmk run suites/mobile.toml              # every Wasm runtime found on PATH

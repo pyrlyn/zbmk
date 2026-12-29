@@ -40,12 +40,12 @@ workflows: ci: {
 			}, {
 				// mise.toml is the pin for Rust, just, wasm-tools, wasmtime and (on Linux) mold.
 				uses: shared.#Actions.mise.ref
-				with: version: "2026.11.14"
+				with: version: "2026.12.15"
 			}, {
 				uses: shared.#Actions.rustCache.ref
 			}, {
 				name: "Check the Rust version"
-				run:  #"mise exec -- rustc --version | grep -F "rustc 1.100.0""#
+				run:  #"mise exec -- rustc --version | grep -F "rustc 1.100.1""#
 			}, {
 				name: "Format"
 				run:  "mise exec -- cargo fmt --check"
@@ -63,12 +63,12 @@ workflows: ci: {
 				uses: shared.#Actions.checkout.ref
 			}, {
 				uses: shared.#Actions.mise.ref
-				with: version: "2026.11.14"
+				with: version: "2026.12.15"
 			}, {
 				uses: shared.#Actions.rustCache.ref
 			}, {
 				name: "Check the Rust version"
-				run:  #"mise exec -- rustc --version | grep -F "rustc 1.100.0""#
+				run:  #"mise exec -- rustc --version | grep -F "rustc 1.100.1""#
 			}, {
 				name: "Test"
 				run:  "mise exec -- cargo test --all-targets --locked"
@@ -101,13 +101,13 @@ workflows: ci: {
 				uses: shared.#Actions.checkout.ref
 			}, {
 				uses: shared.#Actions.mise.ref
-				with: version: "2026.11.14"
+				with: version: "2026.12.15"
 			}, {
 				uses: shared.#Actions.rustCache.ref
 			}, {
 				name:  "Check the Rust version"
 				shell: "bash"
-				run:   #"mise exec -- rustc --version | grep -F "rustc 1.100.0""#
+				run:   #"mise exec -- rustc --version | grep -F "rustc 1.100.1""#
 			}, {
 				name:  "Format"
 				shell: "bash"
