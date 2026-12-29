@@ -54,7 +54,7 @@ jobs:
           version: "2026.12.15"
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - name: Check the Rust version
-        run: mise exec -- rustc --version | grep -F "rustc 1.100.0"
+        run: mise exec -- rustc --version | grep -F "rustc 1.100.1"
       - name: Format
         run: mise exec -- cargo fmt --check
       - name: Clippy
@@ -73,7 +73,7 @@ jobs:
           version: "2026.12.15"
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - name: Check the Rust version
-        run: mise exec -- rustc --version | grep -F "rustc 1.100.0"
+        run: mise exec -- rustc --version | grep -F "rustc 1.100.1"
       - name: Test
         run: mise exec -- cargo test --all-targets --locked
       - name: Smoke run (suites/cli.toml)
@@ -102,7 +102,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - name: Check the Rust version
         shell: bash
-        run: mise exec -- rustc --version | grep -F "rustc 1.100.0"
+        run: mise exec -- rustc --version | grep -F "rustc 1.100.1"
       - name: Format
         shell: bash
         run: mise exec -- cargo fmt --check

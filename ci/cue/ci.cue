@@ -45,7 +45,7 @@ workflows: ci: {
 				uses: shared.#Actions.rustCache.ref
 			}, {
 				name: "Check the Rust version"
-				run:  #"mise exec -- rustc --version | grep -F "rustc 1.100.0""#
+				run:  #"mise exec -- rustc --version | grep -F "rustc 1.100.1""#
 			}, {
 				name: "Format"
 				run:  "mise exec -- cargo fmt --check"
@@ -68,7 +68,7 @@ workflows: ci: {
 				uses: shared.#Actions.rustCache.ref
 			}, {
 				name: "Check the Rust version"
-				run:  #"mise exec -- rustc --version | grep -F "rustc 1.100.0""#
+				run:  #"mise exec -- rustc --version | grep -F "rustc 1.100.1""#
 			}, {
 				name: "Test"
 				run:  "mise exec -- cargo test --all-targets --locked"
@@ -107,7 +107,7 @@ workflows: ci: {
 			}, {
 				name:  "Check the Rust version"
 				shell: "bash"
-				run:   #"mise exec -- rustc --version | grep -F "rustc 1.100.0""#
+				run:   #"mise exec -- rustc --version | grep -F "rustc 1.100.1""#
 			}, {
 				name:  "Format"
 				shell: "bash"
