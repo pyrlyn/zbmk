@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <img src="assets/logo.svg" alt="zbmk logo" width="96" height="96">
+  </picture>
+</p>
+
 # zbmk
 
 A benchmark framework for any CLI, written in Rust.
