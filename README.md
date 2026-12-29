@@ -1,7 +1,7 @@
 > [!WARNING]
 > **In development.** This project has no stable release yet.
 
-# zbmk
+<h1><picture><source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg"><img src="assets/logo.svg" width="32" height="32" align="absmiddle" alt=""></picture> zbmk</h1>
 
 A benchmark framework for any CLI, written in Rust.
 It runs the same programs on any command-line tool (optional Wasm runtimes such as wasmtime,
