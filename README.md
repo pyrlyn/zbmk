@@ -1,3 +1,6 @@
+> [!WARNING]
+> **In development.** This project has no stable release yet.
+
 # zbmk
 
 A benchmark framework for any CLI, written in Rust.
