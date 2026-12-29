@@ -40,7 +40,7 @@ workflows: ci: {
 			}, {
 				// mise.toml is the pin for Rust, just, wasm-tools, wasmtime and (on Linux) mold.
 				uses: shared.#Actions.mise.ref
-				with: version: "2026.11.14"
+				with: version: "2026.12.15"
 			}, {
 				uses: shared.#Actions.rustCache.ref
 			}, {
@@ -63,7 +63,7 @@ workflows: ci: {
 				uses: shared.#Actions.checkout.ref
 			}, {
 				uses: shared.#Actions.mise.ref
-				with: version: "2026.11.14"
+				with: version: "2026.12.15"
 			}, {
 				uses: shared.#Actions.rustCache.ref
 			}, {
@@ -101,7 +101,7 @@ workflows: ci: {
 				uses: shared.#Actions.checkout.ref
 			}, {
 				uses: shared.#Actions.mise.ref
-				with: version: "2026.11.14"
+				with: version: "2026.12.15"
 			}, {
 				uses: shared.#Actions.rustCache.ref
 			}, {
