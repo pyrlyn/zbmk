@@ -1,7 +1,7 @@
 min_version = "2026.12.15"
 
 [tools]
-rust = { version = "1.100.0", components = "rustfmt,clippy" } # the single source of the Rust pin; CI reads it
+rust = { version = "1.100.1", components = "rustfmt,clippy" } # the single source of the Rust pin; CI reads it
 just = "1.60.0" # task runner (`Justfile`); `mise run` forwards to these recipes
 mold = { version = "3.0.0", os = ["linux"] } # linker, Linux only; mise [env] below turns it on where it is installed
 "wasm-tools" = "1.263.0" # `just guests`: rebuilds guests/*.wasm from the .wat sources; not needed to build zbmk
