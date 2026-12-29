@@ -12,7 +12,7 @@ metric and the limitations, is [`README.md`](../README.md).
 
 ## Install
 
-From a clone:
+No published binary is available yet. [Get the source on GitHub](https://github.com/pyrlyn/zbmk), then build from a clone:
 
 ```sh
 mise install
@@ -20,9 +20,7 @@ mise exec -- cargo build
 target/debug/zbmk --version
 ```
 
-Pre-built archives and the Homebrew, mise and ketch commands are described in
-[`README.md`](../README.md#install). They work once a GitHub Release is published; [[release]]
-explains how one is cut.
+Future pre-built archives and the Homebrew, mise and ketch installation commands are described in [[release]]. They require a published release and, where applicable, a verified package entry. See [[Status]] for availability.
 
 ## Commands
 

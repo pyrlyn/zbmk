@@ -11,52 +11,13 @@ produced the numbers, and writes an HTML report for people and a JSON report for
 
 ## Install
 
-Pre-built archives are published on [GitHub Releases](https://github.com/pyrlyn/zbmk/releases)
-for macOS Apple Silicon, Linux x86_64 and Windows x86_64. Asset names follow ketch's
-canonical `{os}-{arch}` form, for example `zbmk-v0.1.0-macos-aarch64.tar.gz`. How a
-release is cut: [`docs/release.md`](docs/release.md). The Homebrew, mise and ketch
-commands below work after that GitHub Release is published and the
-[pyrlyn/homebrew-tap](https://github.com/pyrlyn/homebrew-tap) formula and
-[pyrlyn/ketch-registry](https://github.com/pyrlyn/ketch-registry) entry are merged.
+[View the source on GitHub](https://github.com/pyrlyn/zbmk). No GitHub Release,
+Homebrew formula or mise-installable binary is published yet. The ketch registry has
+an entry, but the release archives it needs do not exist yet.
 
-### Homebrew
-
-```sh
-brew tap pyrlyn/tap
-brew install zbmk
-zbmk --version
-```
-
-### mise
-
-mise's `github` backend picks the asset from the release. No registry shorthand is
-required:
-
-```sh
-mise use -g github:pyrlyn/zbmk
-zbmk --version
-```
-
-Pin a version with `mise use -g github:pyrlyn/zbmk@0.1.0` (the tag without the
-leading `v`).
-
-### ketch
-
-```sh
-ketch install zbmk
-zbmk --version
-```
-
-`ketch install pyrlyn/zbmk` also works: ketch infers the asset from the repository
-and the standard `{os}-{arch}` archive names.
-
-### Verify
-
-```sh
-zbmk --version    # zbmk 0.1.0
-zbmk --help
-zbmk validate suites/cli.toml   # from a clone; or any suite file
-```
+The available path is to build from source (see Quick start below). Future Homebrew,
+mise and ketch installation commands and supported archive targets are documented in
+[`docs/release.md`](docs/release.md#after-the-github-release-is-published).
 
 ## Quick start
 
