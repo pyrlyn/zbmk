@@ -1,4 +1,7 @@
-# zbmk
+> [!WARNING]
+> **In development.** This project has no stable release yet.
+
+<h1><picture><source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg"><img src="assets/logo.svg" width="32" height="32" align="absmiddle" alt=""></picture> zbmk</h1>
 
 A benchmark framework for any CLI, written in Rust.
 It runs the same programs on any command-line tool (optional Wasm runtimes such as wasmtime,
@@ -58,7 +61,7 @@ zbmk validate suites/cli.toml   # from a clone; or any suite file
 ## Quick start
 
 ```sh
-mise install            # pins from mise.toml: Rust 1.100.0, just, wasm-tools, wasmtime; mold on Linux
+mise install            # pins from mise.toml: Rust 1.100.1, just, wasm-tools, wasmtime; mold on Linux
 mise exec -- cargo build
 target/debug/zbmk run suites/cli.toml                 # needs /bin/sh; on Windows, Git bash (or another sh) on PATH
 target/debug/zbmk run suites/mobile.toml              # every Wasm runtime found on PATH

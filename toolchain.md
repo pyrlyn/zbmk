@@ -7,7 +7,7 @@ row in the pull request that adds it.
 
 | Program | How to install | Why here | Source |
 | --- | --- | --- | --- |
-| Rust 1.100.0 (rustfmt, clippy) | mise (`mise.toml`); CI reads the same pin | Builds and tests zbmk | https://github.com/rust-lang/rust |
+| Rust 1.100.1 (rustfmt, clippy) | mise (`mise.toml`); CI reads the same pin | Builds and tests zbmk | https://github.com/rust-lang/rust |
 | mold 3.0.0 | mise, Linux only | Faster Linux linking; turned on by `mise.toml` `[env]` only where installed | https://github.com/rui314/mold |
 | just 1.59.0 | mise (`mise.toml`); `mise run` forwards to the `Justfile` recipes | Task runner (`Justfile`) | https://github.com/casey/just |
 | wasm-tools 1.263.0 | mise | `just guests`: rebuilds `guests/*.wasm` from `.wat`; not needed to build or test zbmk | https://github.com/bytecodealliance/wasm-tools |
