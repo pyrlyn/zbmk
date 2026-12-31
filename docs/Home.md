@@ -15,6 +15,7 @@ map of the vault: every note is linked from here.
 - [[Overview]]: what zbmk is, who it is for and what works today.
 - [[Usage]]: installing, the four commands, writing a suite, reading the reports.
 - [[Build]]: toolchain, build, checks and what CI runs.
+- [[remaining-work|Remaining work]]: what is left before and after the first release.
 
 ## How it works
 
