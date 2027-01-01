@@ -5,7 +5,7 @@
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -105,28 +105,73 @@ pub fn wait_until_open(addr: SocketAddr, timeout: Duration, poll: Duration) -> R
 /// Runs one measured load against a listening server. `duration` is the measurement
 /// window; the caller is expected to have warmed the server already if it wants a warm-up.
 pub fn run_load(spec: &LoadSpec) -> Result<LoadOutcome, String> {
+    run_load_with_initial_connect(spec, connect)
+}
+
+fn run_load_with_initial_connect<F>(
+    spec: &LoadSpec,
+    initial_connect: F,
+) -> Result<LoadOutcome, String>
+where
+    F: Fn(&SocketAddr) -> Option<TcpStream> + Send + Sync + 'static,
+{
     if spec.concurrency == 0 {
         return Err("http load concurrency must be at least 1".to_owned());
     }
     let stop = Arc::new(AtomicBool::new(false));
     let shared: Arc<Mutex<WorkerAccum>> = Arc::new(Mutex::new(WorkerAccum::default()));
-    let start_at = Instant::now() + Duration::from_millis(1);
+    let initial_connect = Arc::new(initial_connect);
+    let (ready_tx, ready_rx) = mpsc::channel();
     let mut handles = Vec::new();
+    let mut starters = Vec::new();
     for _ in 0..spec.concurrency {
-        let stop = Arc::clone(&stop);
+        let worker_stop = Arc::clone(&stop);
         let shared = Arc::clone(&shared);
         let spec = spec.clone();
-        handles.push(thread::spawn(move || {
-            worker(spec, start_at, stop, shared);
-        }));
-    }
-    let measure_start = {
-        while Instant::now() < start_at {
-            thread::sleep(Duration::from_millis(1));
+        let initial_connect = Arc::clone(&initial_connect);
+        let ready = ready_tx.clone();
+        let (start, start_signal) = mpsc::channel();
+        let handle = thread::Builder::new().spawn(move || {
+            // Even a failed initial connection is ready: the measured loop retries it.
+            let stream = initial_connect(&spec.addr);
+            let announced = ready.send(());
+            drop(ready);
+            if announced.is_ok() && start_signal.recv().is_ok() {
+                worker(spec, stream, worker_stop, shared);
+            }
+        });
+        match handle {
+            Ok(handle) => {
+                handles.push(handle);
+                starters.push(start);
+            }
+            Err(err) => {
+                drop(starters);
+                join_all(handles);
+                return Err(format!("cannot start HTTP load worker: {err}"));
+            }
         }
-        Instant::now()
-    };
-    thread::sleep(spec.duration);
+    }
+    drop(ready_tx);
+    // Do not spend the measured window on thread creation or initial connection setup.
+    // The readiness channel disconnects if a worker exits before announcing; dropping
+    // the start senders releases every waiter, unlike a fixed-count barrier.
+    for _ in &handles {
+        if ready_rx.recv().is_err() {
+            drop(starters);
+            join_all(handles);
+            return Err("HTTP load worker exited before it was ready".to_owned());
+        }
+    }
+    let measure_start = Instant::now();
+    let started = starters.iter().try_for_each(|start| start.send(()));
+    drop(starters);
+    if started.is_err() {
+        stop.store(true, Ordering::SeqCst);
+        join_all(handles);
+        return Err("HTTP load worker exited before measurement started".to_owned());
+    }
+    thread::sleep(spec.duration.saturating_sub(measure_start.elapsed()));
     stop.store(true, Ordering::SeqCst);
     join_all(handles);
     let elapsed = measure_start.elapsed();
@@ -208,14 +253,10 @@ struct WorkerAccum {
 
 fn worker(
     spec: LoadSpec,
-    start_at: Instant,
+    mut stream: Option<TcpStream>,
     stop: Arc<AtomicBool>,
     shared: Arc<Mutex<WorkerAccum>>,
 ) {
-    let mut stream = connect(&spec.addr);
-    while Instant::now() < start_at {
-        thread::sleep(Duration::from_millis(1));
-    }
     let mut local = WorkerAccum::default();
     while !stop.load(Ordering::Relaxed) {
         // TTFB clock: connect start when we must open a socket, otherwise request write start.
@@ -594,6 +635,126 @@ mod tests {
         assert_eq!(u64::try_from(latency.n).unwrap(), outcome.ok);
         assert_eq!(u64::try_from(ttfb.n).unwrap(), outcome.ok);
         assert!(outcome.rps > 0.0);
+    }
+
+    #[test]
+    fn load_measurement_waits_for_initial_connections() {
+        // Deliberately make every initial connection slower than the measured window.
+        // A worker which starts on a fixed timer would see stop before its first GET.
+        const SETUP_DELAY: Duration = Duration::from_millis(400);
+        let (addr, server, stop) = spawn_hello_server();
+        wait_until_open(addr, Duration::from_secs(2), Duration::from_millis(5)).unwrap();
+        let spec = LoadSpec {
+            addr,
+            path: LOAD_PATH.to_owned(),
+            concurrency: TEST_CONCURRENCY,
+            duration: TEST_DURATION,
+            expected_status: LOAD_EXPECTED_STATUS,
+            expected_body: Some("hello".to_owned()),
+        };
+        let started = Instant::now();
+        let outcome = run_load_with_initial_connect(&spec, |addr| {
+            thread::sleep(SETUP_DELAY);
+            connect(addr)
+        })
+        .unwrap();
+        let elapsed = started.elapsed();
+        stop.store(true, Ordering::SeqCst);
+        server.join().unwrap();
+        assert!(outcome.ok > 0, "{outcome:?}");
+        assert_eq!(outcome.requests, outcome.ok + outcome.failed);
+        assert_eq!(
+            u64::try_from(outcome.latency_ns.expect("latency").n).unwrap(),
+            outcome.ok
+        );
+        assert_eq!(
+            u64::try_from(outcome.ttfb_ns.expect("ttfb").n).unwrap(),
+            outcome.ok
+        );
+        assert!(outcome.rps > 0.0);
+        assert!(outcome.duration >= TEST_DURATION);
+        assert!(
+            elapsed.saturating_sub(outcome.duration) >= SETUP_DELAY,
+            "initial connection setup was included in the measured window: {outcome:?}, total {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn load_retries_missing_initial_connections() {
+        let (addr, server, stop) = spawn_hello_server();
+        wait_until_open(addr, Duration::from_secs(2), Duration::from_millis(5)).unwrap();
+        let spec = LoadSpec {
+            addr,
+            path: LOAD_PATH.to_owned(),
+            concurrency: TEST_CONCURRENCY,
+            duration: TEST_DURATION,
+            expected_status: LOAD_EXPECTED_STATUS,
+            expected_body: Some("hello".to_owned()),
+        };
+        let outcome = run_load_with_initial_connect(&spec, |_| None).unwrap();
+        stop.store(true, Ordering::SeqCst);
+        server.join().unwrap();
+        assert!(outcome.ok > 0, "{outcome:?}");
+        assert_eq!(outcome.requests, outcome.ok + outcome.failed);
+    }
+
+    #[test]
+    fn load_counts_failed_connections_without_success_samples() {
+        // Port zero is reserved, never a listening port. Use loopback rather than
+        // racing another test for an ephemeral port that was released before connect.
+        let spec = LoadSpec {
+            addr: server_addr(0),
+            path: LOAD_PATH.to_owned(),
+            concurrency: 1,
+            duration: TEST_DURATION,
+            expected_status: LOAD_EXPECTED_STATUS,
+            expected_body: None,
+        };
+        let outcome = run_load(&spec).unwrap();
+        assert!(outcome.requests > 0, "{outcome:?}");
+        assert_eq!(outcome.requests, outcome.failed);
+        assert_eq!(outcome.ok, 0);
+        assert_eq!(outcome.rps, 0.0);
+        assert!(outcome.latency_ns.is_none());
+        assert!(outcome.ttfb_ns.is_none());
+        assert!(outcome.duration >= TEST_DURATION);
+    }
+
+    #[test]
+    fn load_releases_ready_workers_when_another_exits_before_ready() {
+        const FAILURE_WATCHDOG: Duration = Duration::from_millis(HTTP_READY_TIMEOUT_MS * 2);
+        let (addr, server, stop) = spawn_hello_server();
+        wait_until_open(addr, Duration::from_secs(2), Duration::from_millis(5)).unwrap();
+        let spec = LoadSpec {
+            addr,
+            path: LOAD_PATH.to_owned(),
+            concurrency: TEST_CONCURRENCY,
+            duration: TEST_DURATION,
+            expected_status: LOAD_EXPECTED_STATUS,
+            expected_body: Some("hello".to_owned()),
+        };
+        let first = AtomicBool::new(true);
+        let (done, result) = mpsc::channel();
+        // Guard the regression itself against hanging if the release path breaks.
+        let handle = thread::spawn(move || {
+            let outcome = run_load_with_initial_connect(&spec, move |addr| {
+                assert!(
+                    !first.swap(false, Ordering::SeqCst),
+                    "fixture worker exited"
+                );
+                connect(addr)
+            });
+            done.send(outcome).unwrap();
+        });
+        let outcome = result.recv_timeout(FAILURE_WATCHDOG);
+        stop.store(true, Ordering::SeqCst);
+        server.join().unwrap();
+        let outcome = outcome.expect("worker failure must release readiness waiters");
+        handle.join().unwrap();
+        assert_eq!(
+            outcome.unwrap_err(),
+            "HTTP load worker exited before it was ready"
+        );
     }
 
     #[test]
