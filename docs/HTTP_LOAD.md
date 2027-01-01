@@ -19,6 +19,10 @@ each concurrency level in `LOAD_CONCURRENCY` (`1`, `8`, `32`, `128`):
 1. An unmeasured warm-up of `LOAD_WARMUP_MS` (1000 ms) at that concurrency.
 2. A measured window of `LOAD_DURATION_MS` (5000 ms).
 
+Each window begins after all client workers are ready and their initial TCP
+connection attempts have returned, so client setup cannot consume the request
+measurement window. Failed initial attempts are retried during measurement.
+
 During the measured window the built-in load client records:
 
 - requests completed and how many succeeded
