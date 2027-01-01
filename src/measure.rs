@@ -116,7 +116,7 @@ struct Session {
 }
 
 impl Session {
-    /// Stops descendants that still hold the output pipes, unless the child was already
+    /// Kills what is left of the process tree after the child exited, unless it was already
     /// reaped and its process group id could belong to another process. On Windows the job
     /// handle stays valid after the child exits.
     fn stop_leftover_descendants(&self) {
@@ -308,40 +308,16 @@ fn wait_session(session: &mut Session) -> std::io::Result<WaitResult> {
     }
 }
 
-fn try_wait_session(session: &mut Session) -> std::io::Result<Option<WaitResult>> {
+/// True once the child has exited. Like [`wait_for_exit`] it does not reap on Unix, so the
+/// process group can still be signalled.
+fn has_exited(session: &mut Session) -> std::io::Result<bool> {
     #[cfg(unix)]
     {
-        let polled = wait4_nonblocking(session.unix_pid)?;
-        session.reaped |= polled.is_some();
-        match polled {
-            Some((status, usage)) => {
-                let (exit_code, signal) = decode_status(status);
-                Ok(Some(WaitResult {
-                    exit_code,
-                    signal,
-                    user_cpu_ns: timeval_ns(usage.ru_utime),
-                    sys_cpu_ns: timeval_ns(usage.ru_stime),
-                    peak_rss_bytes: u64::try_from(usage.ru_maxrss).unwrap_or(0) * MAXRSS_UNIT_BYTES,
-                }))
-            }
-            None => Ok(None),
-        }
+        wait_exited(session.unix_pid, libc::WNOHANG)
     }
     #[cfg(windows)]
     {
-        match session.child.try_wait()? {
-            Some(status) => {
-                let resources = crate::win::process_resources(&session.child);
-                Ok(Some(WaitResult {
-                    exit_code: status.code(),
-                    signal: None,
-                    user_cpu_ns: resources.user_cpu_ns,
-                    sys_cpu_ns: resources.sys_cpu_ns,
-                    peak_rss_bytes: resources.peak_rss_bytes,
-                }))
-            }
-            None => Ok(None),
-        }
+        session.child.try_wait().map(|status| status.is_some())
     }
 }
 
@@ -379,31 +355,39 @@ impl OutputReader {
 fn wait_for_exit(session: &mut Session) -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        loop {
-            // SAFETY: an all-zero `siginfo_t` is a valid value of this plain C struct.
-            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-            // SAFETY: the pid is our own unreaped child; `info` is valid for writes.
-            let ret = unsafe {
-                libc::waitid(
-                    libc::P_PID,
-                    session.unix_pid as libc::id_t,
-                    &mut info,
-                    libc::WEXITED | libc::WNOWAIT,
-                )
-            };
-            if ret == 0 {
-                return Ok(());
-            }
-            let err = std::io::Error::last_os_error();
-            if err.kind() != std::io::ErrorKind::Interrupted {
-                return Err(err);
-            }
-        }
+        wait_exited(session.unix_pid, 0).map(|_| ())
     }
     #[cfg(windows)]
     {
         // The job handle stays valid after the child exits, so reaping here is harmless.
         session.child.wait().map(|_| ())
+    }
+}
+
+/// `waitid` for the exit of `pid` that leaves it unreaped. Returns false only when `flags`
+/// has `WNOHANG` and the child is still running.
+#[cfg(unix)]
+fn wait_exited(pid: libc::pid_t, flags: libc::c_int) -> std::io::Result<bool> {
+    loop {
+        // SAFETY: an all-zero `siginfo_t` is a valid value of this plain C struct.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: the pid is our own unreaped child; `info` is valid for writes.
+        let ret = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT | flags,
+            )
+        };
+        if ret == 0 {
+            // `WNOHANG` with nothing to report leaves the zeroed signal number.
+            return Ok(info.si_signo != 0);
+        }
+        let err = std::io::Error::last_os_error();
+        if err.kind() != std::io::ErrorKind::Interrupted {
+            return Err(err);
+        }
     }
 }
 
@@ -446,26 +430,6 @@ fn wait4(pid: libc::pid_t) -> std::io::Result<(libc::c_int, libc::rusage)> {
             return Err(err);
         }
     }
-}
-
-#[cfg(unix)]
-fn wait4_nonblocking(pid: libc::pid_t) -> std::io::Result<Option<(libc::c_int, libc::rusage)>> {
-    let mut status: libc::c_int = 0;
-    // SAFETY: an all-zero `rusage` is a valid value of this plain C struct.
-    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
-    // SAFETY: `pid` is our own unreaped child; both out-pointers are valid for writes.
-    let ret = unsafe { libc::wait4(pid, &mut status, libc::WNOHANG, &mut usage) };
-    if ret == 0 {
-        return Ok(None);
-    }
-    if ret == pid {
-        return Ok(Some((status, usage)));
-    }
-    let err = std::io::Error::last_os_error();
-    if err.kind() == std::io::ErrorKind::Interrupted {
-        return Ok(None);
-    }
-    Err(err)
 }
 
 #[cfg(unix)]
@@ -683,8 +647,9 @@ impl RunningChild {
 
     /// Ask the process tree to exit, then kill it if it does not, and wait for it.
     ///
-    /// On Unix this is `SIGTERM` then `SIGKILL`. On Windows there is no portable graceful
-    /// signal, so the job is terminated immediately.
+    /// On Unix this is `SIGTERM` then `SIGKILL`. Descendants that are still running when the
+    /// child has exited are killed too, after a short wait if they hold its output open. On
+    /// Windows there is no portable graceful signal, so the job is terminated immediately.
     pub fn stop(mut self) -> Result<StoppedChild> {
         #[cfg(unix)]
         self.session.kill_handle().signal(libc::SIGTERM);
@@ -692,9 +657,9 @@ impl RunningChild {
         self.session.kill_handle().terminate();
         let deadline = Instant::now() + GRACEFUL_STOP;
         loop {
-            match try_wait_session(&mut self.session) {
-                Ok(Some(result)) => return self.finish(Ok(result)),
-                Ok(None) => {}
+            match has_exited(&mut self.session) {
+                Ok(true) => return self.finish(Ok(())),
+                Ok(false) => {}
                 Err(source) => return self.finish(Err(source)),
             }
             if Instant::now() >= deadline {
@@ -703,11 +668,13 @@ impl RunningChild {
             std::thread::sleep(STOP_POLL);
         }
         self.session.kill_handle().terminate();
-        let waited = wait_session(&mut self.session);
-        self.finish(waited)
+        let exited = wait_for_exit(&mut self.session);
+        self.finish(exited)
     }
 
-    fn finish(&mut self, waited: std::io::Result<WaitResult>) -> Result<StoppedChild> {
+    /// Collects the results of a child that exited but, on Unix, is not reaped yet: its pid
+    /// keeps the process group id reserved until the leftover descendants are killed.
+    fn finish(&mut self, exited: std::io::Result<()>) -> Result<StoppedChild> {
         let wall = self.start.elapsed();
         self.finished.store(true, Ordering::SeqCst);
         if let Some(sampler) = self.sampler.take() {
@@ -718,6 +685,13 @@ impl RunningChild {
             &self.session,
             &mut [self.stdout.as_mut(), self.stderr.as_mut()],
         );
+        let waited = match exited {
+            Ok(()) => {
+                self.session.stop_leftover_descendants();
+                wait_session(&mut self.session)
+            }
+            Err(source) => Err(source),
+        };
         let stdout = self
             .stdout
             .as_mut()
@@ -764,8 +738,8 @@ impl Drop for RunningChild {
             return;
         }
         self.session.kill_handle().terminate();
-        let waited = wait_session(&mut self.session);
-        let _ = self.finish(waited);
+        let exited = wait_for_exit(&mut self.session);
+        let _ = self.finish(exited);
     }
 }
 
@@ -1000,5 +974,86 @@ mod tests {
         );
         assert_eq!(lines(&m.stderr), "err\n");
         assert_eq!(m.exit_code, Some(0));
+    }
+
+    /// How long a killed descendant may take to disappear.
+    #[cfg(unix)]
+    const DESCENDANT_EXIT_BOUND: Duration = Duration::from_secs(5);
+
+    /// True while `pid` runs. A killed process that nobody reaped yet does not count.
+    #[cfg(unix)]
+    fn is_running(pid: &str) -> bool {
+        let ps = Command::new("ps")
+            .args(["-o", "stat=", "-p", pid])
+            .output()
+            .unwrap();
+        let state = String::from_utf8_lossy(&ps.stdout).trim().to_owned();
+        !state.is_empty() && !state.starts_with('Z')
+    }
+
+    /// Starts a server whose leader exits on `SIGTERM` and leaves a child that ignores it,
+    /// with the child's output redirected by `redirect`. Returns the server and the child's pid.
+    #[cfg(unix)]
+    fn spawn_stubborn_server(redirect: &str) -> (RunningChild, String) {
+        let script =
+            format!("(trap '' TERM; echo ready; exec sleep 60 {redirect}) & echo \"pid $!\"; wait");
+        let child = RunningChild::spawn(
+            Path::new("/bin/sh"),
+            &["-c".to_owned(), script],
+            Path::new("."),
+            TEST_SAMPLE_INTERVAL,
+            TEST_TIMEOUT,
+        )
+        .unwrap();
+        let started = Instant::now();
+        loop {
+            let bytes = child
+                .stdout
+                .as_ref()
+                .unwrap()
+                .shared
+                .lock()
+                .unwrap()
+                .bytes
+                .clone();
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            let pid = text.lines().find_map(|line| line.strip_prefix("pid "));
+            if let (Some(pid), true) = (pid, text.contains("ready\n")) {
+                return (child, pid.to_owned());
+            }
+            assert!(
+                started.elapsed() < TEST_TIMEOUT,
+                "server did not start: {text:?}"
+            );
+            std::thread::sleep(OUTPUT_DRAIN_POLL);
+        }
+    }
+
+    #[cfg(unix)]
+    fn assert_stubborn_descendant_is_stopped(redirect: &str) {
+        let (child, pid) = spawn_stubborn_server(redirect);
+        assert!(is_running(&pid));
+        let stopped = child.stop().unwrap();
+        assert_eq!(stopped.signal, Some(libc::SIGTERM), "{stopped:?}");
+        let started = Instant::now();
+        while is_running(&pid) {
+            assert!(
+                started.elapsed() < DESCENDANT_EXIT_BOUND,
+                "descendant {pid} is still running after stop"
+            );
+            std::thread::sleep(STOP_POLL);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_kills_a_descendant_that_ignores_sigterm() {
+        assert_stubborn_descendant_is_stopped("");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_kills_a_silent_descendant_that_ignores_sigterm() {
+        assert_stubborn_descendant_is_stopped(">/dev/null 2>&1");
     }
 }

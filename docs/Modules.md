@@ -109,6 +109,9 @@ and timeout.
 - Entry points: `run(program, args, cwd, Limits) -> Measurement` for a process that runs to
   completion; `RunningChild::spawn` and `RunningChild::stop` for a server that stays up during
   an HTTP load.
+- `stop` leaves no process of the server's process group behind on Unix. The group gets
+  `SIGTERM`; when the server itself has exited, or after two seconds, the rest gets `SIGKILL`.
+  Descendants that hold the server's output open have 100 ms to finish first.
 - Depends on `sys`, `win`, `adapter` and `error`.
 
 ### `verify`
